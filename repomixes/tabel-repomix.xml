@@ -1,0 +1,6624 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+src/
+  kredis/
+    Client.js
+    Hash.js
+    index.js
+    Queue.js
+  relations/
+    BelongsTo.js
+    HasMany.js
+    HasManyThrough.js
+    HasOne.js
+    ManyToMany.js
+    MorphMany.js
+    MorphOne.js
+    MorphTo.js
+    Relation.js
+  migrate.js
+  migration.stub
+  migrator.js
+  Orm.js
+  Scope.js
+  Scoper.js
+  Shape.js
+  Table.js
+  Track.js
+test/
+  collisions/
+    main.js
+  kredis/
+    main.js
+    testClient.js
+    testHash.js
+    testQueue.js
+  migrator/
+    cli.js
+    custom.migration
+    custom.stub
+    default.migration
+    main.js
+    testWithCustomStub.js
+    testWithDefaultStub.js
+  orm/
+    main.js
+    testAutoIncrementIdTables.js
+    testCache.js
+    testDelete.js
+    testEagerLoads.js
+    testInsert.js
+    testManyToManyHelpers.js
+    testMap.js
+    testQueryBuilding.js
+    testReduce.js
+    testRelationJoints.js
+    testScopesAndJoints.js
+    testShape.js
+    testTableDefinitions.js
+    testUpdate.js
+  .gitignore
+  config.sample.js
+.babelrc
+.eslintrc
+.gitignore
+.npmignore
+LICENSE
+package.json
+readme.md
+v3notes
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="src/kredis/Client.js">
+const redisdsl = require('redisdsl');
+const {isString, isNumber, isArray} = require('lodash');
+const Queue = require('./Queue');
+const Hash = require('./Hash');
+
+class Connection {
+  constructor(config) {
+    this.config = {
+      ...config,
+      ...('keyPrefix' in config ? {prefix: config.keyPrefix} : {})
+    };
+
+    const {
+      quit,
+      psetex,
+      set,
+      get,
+      exists,
+      del,
+      lrange,
+      rpush,
+      lpop,
+      eval: rEval
+    } = redisdsl(this.config);
+
+    Object.assign(this, {
+      cmd: {
+        quit,
+        psetex,
+        set,
+        get,
+        exists,
+        del,
+        lrange,
+        rpush,
+        lpop,
+        rEval,
+        clear: (prefix) => {
+          const pattern = isString(prefix) ? `${prefix}*` : `*`;
+
+          const luaScript = [
+            `local keys = redis.call("keys", "${this.config.prefix}${pattern}")`,
+            `for i=1,#keys,5000 do`,
+            `    redis.call("del", unpack(keys, i, math.min(i+4999, #keys)))`,
+            `end`,
+            `return keys`
+          ].join('\r\n');
+
+          return this.cmd.rEval(luaScript, 0);
+        }
+      }
+    });
+
+    // console.log(this.cmd.clear);
+  }
+}
+
+class Client {
+  constructor(config) {
+    this.connection = new Connection(config);
+  }
+
+  disconnect() {
+    return this.connection.cmd.quit();
+  }
+
+  set(key, val, lifetime) {
+    if (isNumber(lifetime)) {
+      return this.connection.cmd.psetex(key, lifetime, JSON.stringify(val));
+    } else {
+      return this.connection.cmd.set(key, JSON.stringify(val));
+    }
+  }
+
+  put(values, lifetime) {
+    return Promise.all(
+      Object.keys(values).map((key) => this.connection.cmd.set(key, values[key], lifetime))
+    );
+  }
+
+  get(key, defaultVal=null) {
+    if (isArray(key)) {
+      return Promise.all(key.map((k) => this.connection.cmd.get(k, defaultVal)));
+    }
+
+    return this.connection.cmd.get(key).then((val) => {
+      if (val === null) {
+        return defaultVal;
+      } else {
+        return JSON.parse(val);
+      }
+    });
+  }
+
+  exists(key) {
+    if (isArray(key)) {
+      return Promise.all(key.map((k) => this.exists(k)));
+    }
+
+    return this.connection.cmd.exists(key).then((result) => {
+      return result !== 0;
+    });
+  }
+
+  del(key) {
+    if (isArray(key)) {
+      return Promise.all(key.map((k) => this.del(k)));
+    }
+
+    return this.connection.cmd.del(key);
+  }
+
+  delete(key) {
+    return this.del(key);
+  }
+
+  clear(prefix) {
+    return this.connection.cmd.clear(prefix);
+  }
+
+  range(queue, startI=0, endI=-1) {
+    return this.connection.cmd.lrange(queue, startI, endI)
+      .then((items) => items.map((item) => JSON.parse(item)))
+    ;
+  }
+
+  nq(queue, vals) {
+    if (isArray(vals)) {
+      vals = vals.map((v) => JSON.stringify(v));
+    } else {
+      vals = JSON.stringify(vals);
+    }
+
+    return this.connection.cmd.rpush(queue, vals);
+  }
+
+  dq(queue) {
+    return this.connection.cmd.lpop(queue).then((val) => {
+      return JSON.parse(val);
+    });
+  }
+
+  queue(name) {
+    return new Queue(this, name);
+  }
+
+  hash(name) {
+    return new Hash(this, name);
+  }
+}
+
+module.exports = Client;
+</file>
+
+<file path="src/kredis/Hash.js">
+const {isArray} = require('lodash');
+
+class Hash {
+  constructor(client, name) {
+    this.client = client;
+    this.name = name;
+  }
+
+  fullKey(key) {
+    if (isArray(key)) {
+      return key.map((k) => this.fullKey(k));
+    }
+
+    return `${this.name}.${key}`;
+  }
+
+  assign(values, lifetime) {
+    return Promise.all(
+      Object.keys(values).map((key) => this.set(key, values[key], lifetime))
+    );
+  }
+
+  has(key) {
+    return this.client.exists(this.fullKey(key));
+  }
+
+  get(key, defaultVal=null) {
+    return this.client.get(this.fullKey(key), defaultVal);
+  }
+
+  set(key, val, lifetime) {
+    return this.client.set(this.fullKey(key), val, lifetime);
+  }
+
+  del(key) {
+    return this.client.del(this.fullKey(key));
+  }
+
+  delete(key) {
+    return this.delete(key);
+  }
+
+  clear() {
+    return this.client.clear(`${this.name}.`);
+  }
+}
+
+module.exports = Hash;
+</file>
+
+<file path="src/kredis/index.js">
+module.exports = require('./Client');
+</file>
+
+<file path="src/kredis/Queue.js">
+const {isArray} = require('lodash');
+
+class Queue {
+  constructor(client, name) {
+    this.client = client;
+    this.name = name;
+  }
+
+  dq() {
+    return this.client.dq(this.name);
+  }
+
+  nq(...args) {
+    if (isArray(args[0])) {
+      return this.client.nq(this.name, args[0]);
+    } else {
+      return this.client.nq(this.name, args);
+    }
+  }
+
+  range(startI=0, endI=-1) {
+    return this.client.range(this.name, startI, endI);
+  }
+
+  clear() {
+    return this.client.clear(this.name);
+  }
+}
+
+module.exports = Queue;
+</file>
+
+<file path="src/relations/BelongsTo.js">
+const {assign} = require('lodash');
+const isUsableObject = require('isusableobject');
+
+const Relation = require('./Relation');
+
+class BelongsTo extends Relation {
+  constructor(ownerTable, toTable, foreignKey, otherKey) {
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, foreignKey, otherKey});
+  }
+
+  initRelation(fromModels=[]) {
+    return fromModels.map((model) => assign(model, {[this.relationName]: null}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]).then(([relatedModel]) => relatedModel);
+      } else {
+        return Promise.resolve(null);
+      }
+    }
+
+    const [fromModels] = args;
+
+    if (fromModels.length === 0) {
+      return Promise.resolve([]);
+    } else {
+      const foreignKeys = fromModels.filter((m) => !!m).map((m) => m[this.foreignKey]);
+
+      return this.constraints.apply(this.toTable.fork())
+        .whereIn(this.otherKey, foreignKeys)
+        .all()
+      ;
+    }
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const keyDict = relatedModels.reduce(
+      (dict, m) => assign(dict, {[m[this.otherKey]]: m}),
+      {}
+    );
+
+    return fromModels.map((m) => assign(m, {
+      [this.relationName]: isUsableObject(keyDict[m[this.foreignKey]]) ? keyDict[m[this.foreignKey]] : null
+    }));
+  }
+
+  associate(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.associate(this.activeModel, ...args);
+    }
+
+    const [fromModel, toModel] = args;
+
+    return this.fromTable.whereKey(fromModel).update({
+      [this.foreignKey]: toModel[this.otherKey]
+    });
+  }
+
+  dissociate(...args) {
+    if (args.length === 0) {
+      return this.dissociate(this.activeModel);
+    }
+
+    const [fromModel] = args;
+
+    return this.fromTable.whereKey(fromModel).update({
+      [this.foreignKey]: null
+    });
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+
+    return this.constraints.apply(this.toTable.fork())
+      .where(this.otherKey, fromModel[this.foreignKey])
+      .update(values);
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const [fromModel] = args;
+
+    return this.constraints.apply(this.toTable.fork())
+      .where(this.otherKey, fromModel[this.foreignKey])
+      .del();
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {fromTable, toTable, foreignKey, otherKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(fromTable.c(foreignKey), '=', toTable.c(otherKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {fromTable, toTable, foreignKey, otherKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(fromTable.c(foreignKey), '=', toTable.c(otherKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = BelongsTo;
+</file>
+
+<file path="src/relations/HasMany.js">
+const {assign, isArray} = require('lodash');
+
+const Relation = require('./Relation');
+
+class HasMany extends Relation {
+  constructor(ownerTable, toTable, foreignKey, key) {
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, foreignKey, key});
+  }
+
+  initRelation(fromModels) {
+    return fromModels.map((m) => assign(m, {[this.relationName]: []}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]);
+      } else {
+        return Promise.resolve([]);
+      }
+    }
+
+    const [fromModels] = args;
+
+    const {toTable, foreignKey, key} = this;
+
+    return this.constraints.apply(toTable.fork())
+      .whereIn(foreignKey, fromModels.map((m) => m[key]))
+      .all()
+    ;
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, foreignKey, key} = this;
+
+    const keyDict = relatedModels.reduce((dict, m) => {
+      const key = m[foreignKey];
+
+      if (!isArray(dict[key])) {
+        return assign(dict, {[key]: [m]});
+      } else {
+        return assign(dict, {[key]: dict[key].concat(m)});
+      }
+    }, {});
+
+    return fromModels.map((m) => assign(m, {
+      [relationName]: isArray(keyDict[m[key]]) ? keyDict[m[key]] : []
+    }));
+  }
+
+  insert(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.insert(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+
+    return this.toTable.insert((() => {
+      if (isArray(values)) {
+        return values.map((v) => assign(v, {[this.foreignKey]: fromModel[this.key]}));
+      } else {
+        return assign(values, {[this.foreignKey]: fromModel[this.key]});
+      }
+    })());
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+
+    return this.constraints.apply(this.toTable.fork())
+      .where(this.foreignKey, fromModel[this.key])
+      .update(assign(values, {
+        [this.foreignKey]: fromModel[this.key]
+      }))
+    ;
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const [fromModel] = args;
+
+    return this.constraints.apply(this.toTable.fork())
+      .where(this.foreignKey, fromModel[this.key])
+      .del()
+    ;
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {fromTable, toTable, foreignKey, key} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(toTable.c(foreignKey), '=', fromTable.c(key));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {fromTable, toTable, foreignKey, key} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(toTable.c(foreignKey), '=', fromTable.c(key));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = HasMany;
+</file>
+
+<file path="src/relations/HasManyThrough.js">
+const {assign, isArray} = require('lodash');
+
+const Relation = require('./Relation');
+
+class HasManyThrough extends Relation {
+  constructor(ownerTable, toTable, throughTable, firstKey, secondKey, joiner=(() => {})) {
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, throughTable, firstKey, secondKey});
+
+    this.throughFields = [throughTable.key(), firstKey];
+
+    this.constrain((t) => {
+      t.scope((q) => {
+        q.join(
+          this.throughTable.tableName(), (j) => {
+            j.on(this.throughTable.keyCol(), '=', this.toTable.c(secondKey));
+            joiner(j);
+          }
+        );
+      });
+    });
+  }
+
+  withThrough(...throughFields) {
+    this.throughFields = throughFields.concat([this.throughTable.key(), this.firstKey]);
+    return this;
+  }
+
+  initRelation(fromModels) {
+    return fromModels.map((m) => assign(m, {[this.relationName]: []}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]);
+      } else {
+        return Promise.resolve([]);
+      }
+    }
+
+    const [fromModels] = args;
+
+    const {fromTable, throughTable, firstKey} = this;
+    const toTable = this.constraints.apply(this.toTable.fork());
+
+    const fromKeys = fromModels.map((m) => m[fromTable.key()]);
+
+    const cols = ['*'].concat(this.throughFields.map((field) => {
+      return `${throughTable.c(field)} as ${throughTable.tableName()}__${field}`;
+    }));
+
+    return toTable.whereIn(throughTable.c(firstKey), fromKeys)
+      .select(...cols).all().then((relatedModels) => {
+        return relatedModels.map((model) => {
+          const through = Object.keys(model)
+            .filter((field) => field.indexOf(`${throughTable.tableName()}__`) > -1)
+            .reduce((throughModel, field) => {
+              const strippedField = field.slice(`${throughTable.tableName()}__`.length);
+              return assign({}, throughModel, {[strippedField]: model[field]});
+            }, {})
+          ;
+
+          return assign(
+            Object.keys(model)
+              .filter((field) => field.indexOf(`${throughTable.tableName()}__`) === -1)
+              .reduce((modelWithoutThroughs, field) => {
+                return assign({}, modelWithoutThroughs, {[field]: model[field]});
+              }, {}),
+            {through}
+          );
+        });
+      });
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, firstKey, fromTable} = this;
+
+    const keyDict = relatedModels.reduce((dict, m) => {
+      const key = m.through[firstKey];
+
+      if (!isArray(dict[key])) {
+        return assign(dict, {[key]: [m]});
+      } else {
+        return assign(dict, {[key]: dict[key].concat([m])});
+      }
+    }, {});
+
+    return fromModels.map((m) => assign(m, {
+      [relationName]: isArray(keyDict[m[fromTable.key()]]) ? keyDict[m[fromTable.key()]] : []
+    }));
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {throughTable, toTable, secondKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.joinThrough().joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(throughTable.keyCol(), '=', toTable.c(secondKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  joinThrough(joiner=(() => {}), label=null) {
+    label = this.throughJointLabel(label, {});
+    const {fromTable, throughTable, firstKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(throughTable.tableName(), (j) => {
+          j.on(fromTable.keyCol(), '=', throughTable.c(firstKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {throughTable, toTable, secondKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.leftJoinThrough().joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(throughTable.keyCol(), '=', toTable.c(secondKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoinThrough(joiner=(() => {}), label=null) {
+    label = this.throughJointLabel(label, {isLeftJoin: true});
+    const {fromTable, throughTable, firstKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(throughTable.tableName(), (j) => {
+          j.on(fromTable.keyCol(), '=', throughTable.c(firstKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = HasManyThrough;
+</file>
+
+<file path="src/relations/HasOne.js">
+const {assign} = require('lodash');
+const isUsableObject = require('isusableobject');
+
+const Relation = require('./Relation');
+
+class HasOne extends Relation {
+  constructor(ownerTable, toTable, foreignKey, key) {
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, foreignKey, key});
+  }
+
+  initRelation(fromModels) {
+    return fromModels.map((m) => assign(m, {[this.relationName]: null}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]).then(([relatedModel]) => relatedModel);
+      } else {
+        return Promise.resolve(null);
+      }
+    }
+
+    const [fromModels] = args;
+
+    const {toTable, foreignKey, key} = this;
+
+    return this.constraints.apply(toTable.fork())
+      .whereIn(foreignKey, fromModels.map((m) => m[key]))
+      .all()
+    ;
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, foreignKey, key} = this;
+
+    const keyDict = relatedModels.reduce((dict, m) => {
+      return assign(dict, {[m[foreignKey]]: m});
+    }, {});
+
+    return fromModels.map((m) => assign(m, {
+      [relationName]: isUsableObject(keyDict[m[key]]) ? keyDict[m[key]] : null
+    }));
+  }
+
+  insert(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.insert(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+
+    return this.toTable.insert(assign(values, {[this.foreignKey]: fromModel[this.key]}));
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+
+    return this.constraints.apply(this.toTable.fork())
+      .where(this.foreignKey, fromModel[this.key])
+      .update(assign(values, {[this.foreignKey]: fromModel[this.key]}))
+    ;
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const [fromModel] = args;
+
+    return this.constraints.apply(this.toTable.fork())
+      .where(this.foreignKey, fromModel)
+      .del()
+    ;
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {fromTable, toTable, foreignKey, key} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(toTable.c(foreignKey), '=', fromTable.c(key));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {fromTable, toTable, foreignKey, key} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(toTable.c(foreignKey), '=', fromTable.c(key));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = HasOne;
+</file>
+
+<file path="src/relations/ManyToMany.js">
+const {assign, isArray} = require('lodash');
+const isUsableObject = require('isusableobject');
+
+const Relation = require('./Relation');
+
+class ManyToMany extends Relation {
+  constructor(ownerTable, toTable, pivotTable, foreignKey, otherKey, joiner=(() =>{})) {
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, pivotTable, foreignKey, otherKey});
+
+    this.pivotFields = [foreignKey, otherKey];
+
+    this.constrain((t) => {
+      t.scope((q) => q.join(this.pivotTable.tableName(), (j) => {
+        j.on(this.pivotTable.c(this.otherKey), '=', toTable.keyCol());
+        joiner(j);
+      }));
+    });
+  }
+
+  withPivot(...pivotFields) {
+    this.pivotFields = pivotFields.concat([this.foreignKey, this.otherKey]);
+    return this;
+  }
+
+  initRelation(fromModels=[]) {
+    return fromModels.map((model) => assign(model, {[this.relationName]: []}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]);
+      } else {
+        return Promise.resolve([]);
+      }
+    }
+
+    const [fromModels] = args;
+
+    const {fromTable, pivotTable, foreignKey} = this;
+    const toTable = this.constraints.apply(this.toTable.fork());
+
+    const fromKeys = fromModels.map((m) => m[fromTable.key()]);
+
+    const cols = ['*'].concat(this.pivotFields.map((field) => {
+      return `${pivotTable.c(field)} as ${pivotTable.tableName()}__${field}`;
+    }));
+
+    return toTable.whereIn(pivotTable.c(foreignKey), fromKeys)
+      .select(...cols).all().then((relatedModels) => {
+        return relatedModels.map((model) => {
+          const pivot = Object.keys(model)
+            .filter((field) => field.indexOf(`${pivotTable.tableName()}__`) > -1)
+            .reduce((pivotModel, field) => {
+              const strippedField = field.slice(`${pivotTable.tableName()}__`.length);
+              return assign({}, pivotModel, {[strippedField]: model[field]});
+            }, {})
+          ;
+
+          return assign(
+            Object.keys(model)
+              .filter((field) => field.indexOf(`${pivotTable.tableName()}__`) === -1)
+              .reduce((modelWithoutPivots, field) => {
+                return assign({}, modelWithoutPivots, {[field]: model[field]});
+              }, {}),
+            {pivot}
+          );
+        });
+      })
+    ;
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, foreignKey, fromTable} = this;
+
+    const keyDict = relatedModels.reduce((dict, m) => {
+      const key = m.pivot[foreignKey];
+
+      if (!isArray(dict[key])) {
+        return assign(dict, {[key]: [m]});
+      } else {
+        return assign(dict, {[key]: dict[key].concat([m])});
+      }
+    }, {});
+
+    return fromModels.map((m) => assign(m, {
+      [relationName]: isArray(keyDict[m[fromTable.key()]]) ? keyDict[m[fromTable.key()]] : []
+    }));
+  }
+
+  sync(...args) {
+    // if args length is 1 that means we have only values
+    // if args length is 2 and fromModel is an
+    // array, that means fromModel has not been provided.
+    // if args length is 3 that means we have all 3 args
+    if (args.length === 1) {
+      return this.sync(this.activeModel, args[0], {});
+    }
+
+    if (args.length === 2) {
+      if (isArray(args[0])) {
+        return this.sync(this.activeModel, ...args);
+      } else if (isArray(args[1])) {
+        return this.sync(args[0], args[1], {});
+      } else {
+        throw new Error('bad method call');
+      }
+    }
+
+    const {fromTable, pivotTable, toTable, foreignKey, otherKey} = this;
+    const [fromModel, relatedModels, extraFields] = args;
+
+    return pivotTable.fork()
+      .where(foreignKey, fromModel[fromTable.key()])
+      .del()
+      .then(() => {
+        if (relatedModels.length === 0) {
+          return Promise.resolve([]);
+        }
+
+        const relatedKeys = relatedModels.map((m) => isUsableObject(m) ? m[toTable.key()] : m);
+        const fromKey = fromModel[fromTable.key()];
+
+        const pivots = relatedKeys.map((k) => {
+          return assign({}, extraFields, {
+            [foreignKey]: fromKey,
+            [otherKey]: k
+          });
+        });
+
+        return pivotTable.insert(pivots);
+      })
+    ;
+  }
+
+  attach(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.attach(this.activeModel, args[0], {});
+    }
+
+    if (args.length === 2) {
+      return this.attach(this.activeModel, ...args);
+    }
+
+    const [fromModel, relatedModel, extraFields] = args;
+
+    if (isArray(relatedModel)) {
+      return Promise.all(relatedModel.map((m) => this.attach(fromModel, m, extraFields)));
+    }
+
+    const {fromTable, pivotTable, toTable, foreignKey, otherKey} = this;
+
+    const pivot = {
+      [foreignKey]: fromModel[fromTable.key()],
+      [otherKey]: relatedModel[toTable.key()]
+    };
+
+    return pivotTable.insert(assign({}, extraFields, pivot));
+  }
+
+  detach(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.detach(this.activeModel, args[0]);
+    }
+
+    if (args.length === 2) {
+      return this.detach(this.activeModel, ...args);
+    }
+
+    const [fromModel, relatedModel] = args;
+    const {fromTable, pivotTable, toTable, foreignKey, otherKey} = this;
+
+    if (isArray(relatedModel)) {
+      return Promise.all(relatedModel.map((m) => this.detach(fromModel, m)));
+    } else {
+      return pivotTable.fork().where({
+        [foreignKey]: fromModel[fromTable.key()],
+        [otherKey]: relatedModel[toTable.key()]
+      }).del();
+    }
+  }
+
+  insert(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.insert(this.activeModel, ...args);
+    }
+
+    const {fromTable, pivotTable, toTable, foreignKey, otherKey} = this;
+    const [fromModel, values] = args;
+
+    return toTable.insert(values).then((relatedModel) => {
+      const newPivots = (() => {
+        if (isArray(relatedModel)) {
+          return relatedModel.map((m) => {
+            const pivotFields = {
+              [foreignKey]: fromModel[fromTable.key()],
+              [otherKey]: m[toTable.key()]
+            };
+
+            if ('pivot' in m) {
+              return assign({}, pivotFields, m.pivot);
+            } else {
+              return pivotFields;
+            }
+          });
+        } else {
+          const pivotFields = {
+            [foreignKey]: fromModel[fromTable.key()],
+            [otherKey]: relatedModel[toTable.key()]
+          };
+
+          if ('pivot' in relatedModel) {
+            return assign({}, pivotFields, relatedModel.pivot);
+          } else {
+            return pivotFields;
+          }
+        }
+      })();
+
+      return pivotTable.insert(newPivots);
+    });
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const {fromTable, pivotTable, foreignKey, otherKey} = this;
+    const toTable = this.constraints.apply(this.toTable.fork());
+    const [fromModel, values] = args;
+
+    if (isArray(values)) {
+      return Promise.all(values.map((v) => this.update(fromModel, v)));
+    } else {
+      if ('pivot' in values) {
+        const pivotCondition = {
+          [foreignKey]: fromModel[fromTable.key()],
+          [otherKey]: values[toTable.key()]
+        };
+
+        return Promise.all([
+          pivotTable.fork().where(pivotCondition).update(values.pivot),
+          toTable.fork().whereKey(values).update(values)
+        ]);
+      } else {
+        return toTable.fork().whereKey(values).update(values);
+      }
+    }
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const {fromTable, pivotTable, toTable, foreignKey} = this;
+    const [fromModel] = args;
+
+    return this.constraints.apply(toTable.fork())
+      .where(pivotTable.c(foreignKey), fromModel[fromTable.key()])
+      .del().then(() => {
+        return pivotTable.fork()
+          .where(foreignKey, fromModel[fromTable.key()])
+          .del();
+      })
+    ;
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {pivotTable, toTable, otherKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.joinPivot().joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(toTable.keyCol(), '=', pivotTable.c(otherKey));
+          joiner(j);
+        });
+      });
+    }
+  }
+
+  joinPivot(joiner=(() => {}), label=null) {
+    label = this.pivotJointLabel(label, {});
+    const {pivotTable, fromTable, foreignKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(pivotTable.tableName(), (j) => {
+          j.on(fromTable.keyCol(), '=', pivotTable.c(foreignKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {pivotTable, toTable, otherKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.leftJoinPivot().joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(toTable.keyCol(), '=', pivotTable.c(otherKey));
+          joiner(j);
+        });
+      });
+    }
+  }
+
+  leftJoinPivot(joiner=(() => {}), label=null) {
+    label = this.pivotJointLabel(label, {isLeftJoin: true});
+    const {pivotTable, fromTable, foreignKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(pivotTable.tableName(), (j) => {
+          j.on(fromTable.keyCol(), '=', pivotTable.c(foreignKey));
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = ManyToMany;
+</file>
+
+<file path="src/relations/MorphMany.js">
+const {assign, isArray} = require('lodash');
+
+const Relation = require('./Relation');
+const MorphTo = require('./MorphTo');
+
+class MorphMany extends Relation {
+  constructor(ownerTable, toTable, inverse) {
+    if (!(inverse instanceof MorphTo)) {
+      throw new Error('inverse should be a MorphTo relation');
+    }
+
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, inverse});
+  }
+
+  initRelation(fromModels) {
+    return fromModels.map((m) => assign(m, {[this.relationName]: []}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]);
+      } else {
+        return Promise.resolve([]);
+      }
+    }
+
+    const [fromModels] = args;
+    const {fromTable, inverse} = this;
+    const toTable = this.constraints.apply(this.toTable.fork());
+
+    const {foreignKey, typeField} = inverse;
+    const typeValue = fromTable.tableName();
+
+    return toTable.where({[typeField]: typeValue})
+      .whereIn(foreignKey, fromModels.map((m) => m[fromTable.key()]))
+      .all()
+    ;
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, fromTable, inverse} = this;
+    const {foreignKey} = inverse;
+
+    const keyDict = relatedModels.reduce((dict, m) => {
+      const key = m[foreignKey];
+
+      if (!isArray(dict[key])) {
+        return assign(dict, {[key]: [m]});
+      } else {
+        return assign(dict, {[key]: dict[key].concat(m)});
+      }
+    }, {});
+
+    return fromModels.map((m) => assign(m, {
+      [relationName]: isArray(keyDict[m[fromTable.key()]]) ?
+        keyDict[m[fromTable.key()]] : []
+    }));
+  }
+
+  insert(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.insert(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    return toTable.insert((() => {
+      if (isArray(values)) {
+        return values.map((v) => assign(v, {
+          [foreignKey]: fromModel[fromTable.key()],
+          [typeField]: fromTable.tableName()
+        }));
+      } else {
+        return assign(values, {
+          [foreignKey]: fromModel[this.key],
+          [typeField]: fromTable.tableName()
+        });
+      }
+    })());
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    return this.constraints.apply(toTable.fork())
+      .where(typeField, fromTable.tableName())
+      .where(foreignKey, fromModel[fromTable.key()])
+      .update(assign(values, {
+        [foreignKey]: fromModel[fromTable.key()],
+        [typeField]: fromTable.tableName()
+      }));
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const [fromModel] = args;
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    return this.constraints.apply(toTable.fork())
+      .where(typeField, fromTable.tableName())
+      .where(foreignKey, fromModel[fromTable.key()])
+      .del()
+    ;
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(toTable.c(typeField), '=', fromTable.orm.raw('?', [fromTable.tableName()]))
+           .on(toTable.c(foreignKey), '=', fromTable.keyCol());
+
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    if (this.ownerTable.scopeTrackhasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(toTable.c(typeField), '=', fromTable.orm.raw('?', [fromTable.tableName()]))
+           .on(toTable.c(foreignKey), '=', fromTable.keyCol());
+
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = MorphMany;
+</file>
+
+<file path="src/relations/MorphOne.js">
+const {assign} = require('lodash');
+const isUsableObject = require('isusableobject');
+
+const Relation = require('./Relation');
+const MorphTo = require('./Relation');
+
+class MorphOne extends Relation {
+  constructor(ownerTable, toTable, inverse) {
+    if (!(inverse instanceof MorphTo)) {
+      throw new Error('inverse should be a MorphTo relation');
+    }
+
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTable, inverse});
+  }
+
+  initRelation(fromModels) {
+    return fromModels.map((m) => assign(m, {[this.relationName]: []}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel]).then(([relatedModel]) => relatedModel);
+      } else {
+        return Promise.resolve(null);
+      }
+    }
+
+    const [fromModels] = args;
+    const {fromTable, inverse} = this;
+    const toTable = this.constraints.apply(this.toTable.fork());
+
+    const {foreignKey, typeField} = inverse;
+    const typeValue = fromTable.tableName();
+
+    return toTable.where({[typeField]: typeValue})
+      .whereIn(foreignKey, fromModels.map((m) => m[fromTable.key()]))
+      .all()
+    ;
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, fromTable, inverse} = this;
+    const {foreignKey} = inverse;
+
+    const keyDict = relatedModels.reduce((dict, m) => {
+      return assign(dict, {[m[foreignKey]]: m});
+    }, {});
+
+    return fromModels.map((m) => assign(m, {
+      [relationName]: isUsableObject(keyDict[m[fromTable.key()]]) ? keyDict[m[fromTable.key()]] : null
+    }));
+  }
+
+  insert(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.insert(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    return toTable.insert(assign(values, {
+      [foreignKey]: fromModel[this.key],
+      [typeField]: fromTable.tableName()
+    }));
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    return this.constraints.apply(toTable.fork())
+      .where(typeField, fromTable.tableName())
+      .where(foreignKey, fromModel[fromTable.key()])
+      .update(assign(values, {
+        [foreignKey]: fromModel[fromTable.key()],
+        [typeField]: fromTable.tableName()
+      }));
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const [fromModel] = args;
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    return this.constraints.apply(toTable.fork())
+      .where(typeField, fromTable.tableName())
+      .where(foreignKey, fromModel[fromTable.key()])
+      .del()
+    ;
+  }
+
+  join(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {});
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(toTable.c(typeField), '=', fromTable.orm.raw('?', [fromTable.tableName()]))
+           .on(toTable.c(foreignKey), '=', fromTable.keyCol());
+
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+
+  leftJoin(joiner=(() => {}), label=null) {
+    label = this.jointLabel(label, {isLeftJoin: true});
+    const {fromTable, toTable, inverse} = this;
+    const {foreignKey, typeField} = inverse;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(toTable.c(typeField), '=', fromTable.orm.raw('?', [fromTable.tableName()]))
+           .on(toTable.c(foreignKey), '=', fromTable.keyCol());
+
+          joiner(j);
+        });
+      }, label);
+    }
+  }
+}
+
+module.exports = MorphOne;
+</file>
+
+<file path="src/relations/MorphTo.js">
+const {assign, isString} = require('lodash');
+
+const Relation = require('./Relation');
+
+class MorphTo extends Relation {
+  constructor(ownerTable, toTables, typeField, foreignKey) {
+    super(ownerTable);
+    assign(this, {fromTable: ownerTable.fork(), toTables, typeField, foreignKey});
+  }
+
+  initRelation(fromModels=[]) {
+    return fromModels.map((m) => assign(m, {[this.relationName]: null}));
+  }
+
+  getRelated(...args) {
+    if (args.length === 0) {
+      if (this.activeModel !== null) {
+        return this.getRelated([this.activeModel])
+          .then((results) => {
+            return results
+              .filter((r) => r.type === this.activeModel[this.typeField])
+              .map(({models}) => models);
+          })
+          .then(([relatedModel]) => relatedModel);
+      } else {
+        return Promise.resolve(null);
+      }
+    }
+
+    const [fromModels] = args;
+    const {toTables, typeField, foreignKey} = this;
+
+    if (fromModels.length === 0) {
+      return Promise.resolve([]);
+    } else {
+      return Promise.all(toTables.map((table) => {
+        const fromKeys = fromModels
+          .filter((m) => m[typeField] === table.tableName())
+          .map((m) => m[foreignKey])
+        ;
+
+        return this.constraints.apply(table.fork())
+          .whereIn(table.key(), fromKeys).all()
+          .then((models) => ({type: table.tableName(), models}));
+      }));
+    }
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    const {relationName, toTables, typeField, foreignKey} = this;
+
+    const tableKeyDict = relatedModels.reduce((dict, {type, models}) => {
+      const table = toTables.filter((t) => t.tableName() === type)[0];
+
+      return assign(dict, {
+        [type]: models.reduce((keyDict, model) => {
+          return assign(keyDict, {[model[table.key()]]: model});
+        }, {})
+      });
+    }, {});
+
+    return fromModels.map((m) => {
+      if (m[typeField] in tableKeyDict && m[foreignKey] in tableKeyDict[m[typeField]]) {
+        return assign(m, {
+          [relationName]: tableKeyDict[m[typeField]][m[foreignKey]]
+        });
+      } else {
+        return assign(m, {[relationName]: null});
+      }
+    });
+  }
+
+  associate(...args) {
+    if (args.length < 2) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 2) {
+      return this.associate(this.activeModel, ...args);
+    }
+
+    const [fromModel, relatedModel, tableName] = args;
+    const table = this.toTables.filter((t) => t.tableName() === tableName)[0];
+
+    return this.fromTable.fork().whereKey(fromModel).update({
+      [this.typeField]: tableName,
+      [this.foreignKey]: relatedModel[table.key()]
+    });
+  }
+
+  dissociate(...args) {
+    if (args.length === 0) {
+      return this.dissociate(this.activeModel);
+    }
+
+    const [fromModel] = args;
+
+    return this.fromTable.fork().whereKey(fromModel).update({
+      [this.typeField]: null,
+      [this.foreignKey]: null
+    });
+  }
+
+  update(...args) {
+    if (args.length === 0) {
+      throw new Error('bad method call');
+    }
+
+    if (args.length === 1) {
+      return this.update(this.activeModel, ...args);
+    }
+
+    const [fromModel, values] = args;
+    const table = this.toTables.filter((t) => t.tableName() === fromModel[this.typeField])[0];
+
+    return this.constraints.apply(table.fork())
+      .whereKey(fromModel[this.foreignKey])
+      .update(values)
+    ;
+  }
+
+  del(...args) {
+    if (args.length === 0) {
+      return this.del(this.activeModel);
+    }
+
+    const [fromModel] = args;
+    const table = this.toTables.filter((t) => t.tableName() === fromModel[this.typeField])[0];
+
+    return this.constraints.apply(table.fork())
+      .whereKey(fromModel[this.foreignKey])
+      .del()
+    ;
+  }
+
+  join(tableName, joiner=(() => {}), label=null) {
+    if (this.toTables.map((t) => t.tableName()).indexOf(tableName) === -1) {
+      return this.ownerTable;
+    }
+
+    label = this.jointLabel(`${tableName}${isString(label) ? `.${label}` : ''}`, {});
+    const toTable = this.toTables.filter((t) => t.tableName() === tableName)[0];
+    const {fromTable, typeField, foreignKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.join(toTable.tableName(), (j) => {
+          j.on(fromTable.c(typeField), '=', toTable.raw('?', [toTable.tableName()]))
+           .on(fromTable.c(foreignKey), '=', toTable.keyCol());
+
+          joiner(j);
+        });
+      });
+    }
+  }
+
+  leftJoin(tableName, joiner=(() => {}), label=null) {
+    if (this.toTables.map((t) => t.tableName()).indexOf(tableName) === -1) {
+      return this.ownerTable;
+    }
+
+    label = this.jointLabel(`${tableName}${isString(label) ? `.${label}` : ''}`, {
+      isLeftJoin: true
+    });
+    const toTable = this.toTables.filter((t) => t.tableName() === tableName)[0];
+    const {fromTable, typeField, foreignKey} = this;
+
+    if (this.ownerTable.scopeTrack.hasJoint(label)) {
+      return this.ownerTable;
+    } else {
+      return this.ownerTable.joint((q) => {
+        q.leftJoin(toTable.tableName(), (j) => {
+          j.on(fromTable.c(typeField), '=', toTable.raw('?', [toTable.tableName()]))
+           .on(fromTable.c(foreignKey), '=', toTable.keyCol());
+
+          joiner(j);
+        });
+      });
+    }
+  }
+}
+
+module.exports = MorphTo;
+</file>
+
+<file path="src/relations/Relation.js">
+/**
+ * Already used methods:
+ * - setName
+ * - forModel
+ * - constrain
+ * - eagerLoad
+ * - load
+ */
+
+const {isString} = require('lodash');
+
+const Scope = require('../Scope');
+const Track = require('../Track');
+
+class Relation {
+  constructor(ownerTable) {
+    this.ownerTable = ownerTable;
+    this.constraints = new Track();
+    this.activeModel = null;
+    this.relationName = null;
+  }
+
+  setName(relationName) {
+    this.relationName = relationName;
+    return this;
+  }
+
+  forModel(model) {
+    this.activeModel = model;
+    return this;
+  }
+
+  constrain(constraint, label='constraint') {
+    this.constraints.push(new Scope(constraint, label));
+    return this;
+  }
+
+  eagerLoad(...args) {
+    return this.constrain((t) => t.eagerLoad(...args), 'eagerLoad');
+  }
+
+  load(fromModels=[]) {
+    if (fromModels.length === 0) {
+      return Promise.resolve(fromModels);
+    }
+
+    return this.getRelated(fromModels).then((relatedModels) => {
+      return this.matchModels(this.initRelation(fromModels), relatedModels);
+    });
+  }
+
+  initRelation(fromModels=[]) {
+    throw new Error('not implemented');
+  }
+
+  getRelated(fromModels=[]) {
+    throw new Error('not implemented');
+  }
+
+  matchModels(fromModels=[], relatedModels=[]) {
+    throw new Error('not implemented');
+  }
+
+  jointLabel(label, {isLeftJoin=false}) {
+    return `${
+      isLeftJoin ? 'leftJoin' : 'join'
+    }.${this.constructor.name}.${this.relationName}${
+      isString(label) ? `.${label}` : ''
+    }`;
+  }
+
+  pivotJointLabel(label, {isLeftJoin=false}) {
+    return `${this.jointLabel(label, {isLeftJoin})}.pivot${
+      isString(label) ? `.${label}` : ''
+    }`;
+  }
+
+  throughJointLabel(label, {isLeftJoin=false}) {
+    return `${this.jointLabel(label, {isLeftJoin})}.through${
+      isString(label) ? `.${label}` : ''
+    }`;
+  }
+
+  join() {
+    throw new Error('not implemented');
+  }
+
+  joinPivot() {
+    throw new Error('not imeplemented');
+  }
+
+  joinThrough() {
+    throw new Error('not imeplemented');
+  }
+}
+
+module.exports = Relation;
+</file>
+
+<file path="src/migrate.js">
+const path = require('path');
+
+const Orm = require('./Orm');
+
+const defaultMigrationsDir = path.join(process.cwd(), 'migrations');
+const defaultMigratorConfig = {
+  devDir: defaultMigrationsDir,
+  distDir: defaultMigrationsDir,
+  args: process.argv.slice(2)
+};
+
+function run(ormConfig, migratorConfig={}) {
+  migratorConfig = {
+    ...defaultMigratorConfig,
+    ...migratorConfig
+  };
+
+  const orm = new Orm(ormConfig);
+  const {migrator} = orm.exports;
+
+  migrator.mount(migratorConfig).then(() => orm.close());
+}
+
+module.exports = run;
+</file>
+
+<file path="src/migration.stub">
+function up(knex) {
+
+}
+
+function down(knex) {
+
+}
+
+module.exports = {up, down};
+</file>
+
+<file path="src/migrator.js">
+const {isString} = require('lodash');
+const path = require('path');
+
+function migrator(orm) {
+  return {
+    mount({devDir, distDir, args=[], stub=path.join(__dirname, 'migration.stub')}) {
+      const knex = orm.knex;
+
+      if (args.length === 0 || Object.keys(commands).indexOf(args[0]) === -1) {
+        console.log('Available Commands:');
+        console.log(Object.keys(commands).join('\n'));
+
+        return Promise.resolve();
+      } else {
+        return ((cmd, ...args) => commands[cmd](knex, {devDir, distDir, stub}, ...args))(...args);
+      }
+    }
+  };
+}
+
+const commands = {
+  make(knex, {devDir, stub}, migration) {
+    if (!isString(migration) || migration.length === 0) {
+      console.log('Usage: npm run task:migrate make MigrationName');
+      return Promise.resolve({});
+    }
+
+    console.log(`Making migration ${migration}`);
+    return knex.migrate.make(migration, {
+      stub,
+      directory: devDir
+    });
+  },
+
+  latest(knex, {distDir}) {
+    console.log('Migrating...');
+
+    return knex.migrate.latest({directory: distDir}).then((batch) => {
+      if (batch[0] === 0) {
+        return;
+      } else {
+        console.log(`Batch: ${batch[0]}`);
+        batch[1].forEach((file) => {
+          console.log(file);
+        });
+        return;
+      }
+    });
+  },
+
+  rollback(knex, {distDir}) {
+    console.log('Rolling Back...');
+
+    return knex.migrate.rollback({directory: distDir}).then((batch) => {
+      if (batch[0] === 0) {
+        return;
+      } else {
+        console.log(`Batch: ${batch[0]}`);
+        batch[1].forEach((file) => {
+          console.log(file);
+        });
+      }
+    });
+  },
+
+  version(knex, {distDir}) {
+    return knex.migrate.currentVersion({directory: distDir}).then((version) => {
+      console.log(`Current Version: ${version}`);
+    });
+  },
+
+  reset(knex, {distDir}) {
+    console.log('Resetting...');
+
+    function rollbackToBeginning() {
+      return knex.migrate.rollback({directory: distDir}).then((batch) => {
+        if (batch[0] === 0) {
+          return Promise.resolve(null);
+        } else {
+          console.log(`Batch: ${batch[0]}`);
+          batch[1].forEach((file) => {
+            console.log(file);
+          });
+
+          return rollbackToBeginning();
+        }
+      });
+    }
+
+    return rollbackToBeginning();
+  },
+
+  refresh(knex, {distDir}) {
+    return this.reset(knex, {distDir}).then(() => {
+      return this.latest(knex, {distDir});
+    });
+  }
+};
+
+module.exports = migrator;
+</file>
+
+<file path="src/Orm.js">
+const knex = require('knex');
+const {merge, isString} = require('lodash');
+
+const KRedis = require('./kredis');
+const Table = require('./Table');
+const Scoper = require('./Scoper');
+const Shape = require('./Shape');
+const migrator = require('./migrator');
+
+class Orm {
+  constructor(config={}) {
+    if ('db' in config) {
+      this.knex = knex(config.db);
+    } else {
+      throw new Error(`no 'db' config found`);
+    }
+
+    if ('redis' in config) {
+      this.cache = new KRedis(config.redis);
+    }
+
+    // tables definitions
+    this.tableClasses = new Map();
+
+    // tables instances
+    this.tables = new Map();
+
+    // tableColumns cache
+    this.tableColumns = new Map();
+
+    // migrator
+    this.migrator = migrator(this);
+
+    // exports which can be exported in place of orm instance
+    this.exports = {
+      orm: this,
+      table: (...args) => this.table(...args),
+      trx: (...args) => this.trx(...args),
+      raw: (...args) => this.raw(...args),
+      migrator: this.migrator,
+      cache: this.cache,
+      knex: this.knex,
+      scoper: (...args) => this.scoper(...args),
+      shape: (...args) => this.shape(...args)
+    };
+  }
+
+  // raw expr helper
+  raw(expr) {
+    return this.knex.raw(expr);
+  }
+
+  // transaction helper
+  transaction(promiseFn) {
+    return this.knex.transaction(promiseFn);
+  }
+
+  // transaction shorthand
+  // usage:
+  // return orm.trx((t) => {
+  //   return orm('users', t).save([{}, {}, {}]);
+  // }).then((users) => {
+  //    ...
+  // });
+  trx(promiseFn) {
+    let outerResult;
+
+    return this.transaction((t) => {
+      return promiseFn(t).then((result) => {
+        return t.commit().then(() => {
+          outerResult = result;
+          return result;
+        });
+      }).catch((e) => {
+        t.rollback().then(() => {
+          throw e;
+        });
+      });
+    }).then(() => outerResult);
+  }
+
+  // method to close the database
+  close() {
+    const promises = [this.knex.destroy()];
+
+    if (this.cache) {
+      promises.push(this.cache.disconnect());
+    }
+
+    return Promise.all(promises);
+  }
+
+  // here, we load the columns of all the tables that have been
+  // defined via the orm, and return a promise on completion
+  // cos, if people wanna do that before starting the server
+  // let em do that. we also call ioredis.connect if its available
+  load() {
+    const promises = Array.from(this.tables.keys).map((name) => this.table(name).load());
+
+    // if (this.cache) {
+    //   promises.push(this.cache.connect());
+    // }
+
+    return Promise.all(promises);
+  }
+
+  // get a tableClass
+  tableClass(tableName) {
+    return this.tableClasses.get(tableName);
+  }
+
+  // get a table object
+  table(tableName, trx=null) {
+    if (!this.tables.has(tableName)) {
+      throw new Error(`trying to access invalid table ${tableName}`);
+    }
+
+    const tbl = this.tables.get(tableName).fork();
+
+    if (trx !== null) {
+      tbl.transacting(trx);
+    }
+
+    return tbl;
+  }
+
+  scoper(scopes) {
+    return new Scoper(scopes);
+  }
+
+  shape(checks) {
+    return new Shape(checks);
+  }
+
+  // shorthand for table
+  tbl(tableName, trx=null) {
+    return this.table(tableName, trx);
+  }
+
+  defineTable(params={}) {
+    const tableName = params.name;
+
+    if (!isString(tableName)) {
+      throw new Error(`Invalid table-name: ${tableName} supplied via key 'name'`);
+    }
+
+    if (this.tableClasses.has(tableName)) {
+      throw new Error(`Table '${tableName}' already defined`);
+    }
+
+    this.tableClasses.set(tableName, this.newTableClass(params));
+    this.instantitateTable(tableName, params);
+    return this;
+  }
+
+  extendTable(tableName, {scopes={}, joints={}, relations={}, methods={}}) {
+    if (!this.tableClasses.has(tableName)) {
+      throw new Error(`Table '${tableName}' not defined yet`);
+    }
+
+    const TableClass = this.tableClass(tableName);
+    const ExtendedTableClass = class extends TableClass {};
+
+    this.attachScopesToTableClass(ExtendedTableClass, scopes);
+    this.attachJointsToTableClass(ExtendedTableClass, joints);
+    this.attachRelationsToTableClass(ExtendedTableClass, relations);
+    this.attachMethodsToTableClass(ExtendedTableClass, methods);
+
+    this.tableClasses.set(tableName, ExtendedTableClass);
+    this.instantitateTable(tableName);
+    return this;
+  }
+
+  instantitateTable(tableName) {
+    const TableClass = this.tableClasses.get(tableName);
+
+    return this.tables.set(tableName, new TableClass(this));
+  }
+
+  newTableClass(params) {
+    return this.extendTableClass(Table, params);
+  }
+
+  extendTableClass(TableClass, params) {
+    const {name, props, processors, scopes, joints, relations, methods} = merge(
+      // the defaults
+      {
+        // the table's name, is required
+        name: null,
+
+        // table properties
+        props: {
+          key: 'id',
+          // default key column, can be ['user_id', 'post_id'] for composite keys
+          uuid: false,
+          // by default we don't assume that you use an auto generated uuid as db id
+          perPage: 25,
+          // standard batch size per page used by `forPage` method
+          // forPage method uses offset
+          // avoid that and use a keyset in prod (http://use-the-index-luke.com/no-offset)
+          timestamps: false
+          // set to `true` if you want auto timestamps or
+          // timestamps: ['created_at', 'updated_at'] (these are defaults when `true`)
+          // will be assigned in this order only
+        },
+
+        // predefined scopes on the table
+        scopes: {},
+        // predefined joints on the table
+        joints: {},
+        // relations definitions for the table
+        relations: {},
+        // table methods defintions
+        methods: {}
+      },
+      // supplied params which will override the defaults
+      params
+    );
+
+    // the extended table class whose objects will behave as needed
+    const ExtendedTableClass = class extends TableClass {};
+
+    // assign name to the table class
+    ExtendedTableClass.prototype.name = name;
+
+    // assign props to the table class
+    ExtendedTableClass.prototype.props = props;
+
+    // assign processors to the table class
+    ExtendedTableClass.prototype.processors = processors;
+
+    // store names of defined scopes, joints, relations, and methods
+    ExtendedTableClass.prototype.definedScopes = new Set();
+    ExtendedTableClass.prototype.definedJoints = new Set();
+    ExtendedTableClass.prototype.definedRelations = new Set();
+    ExtendedTableClass.prototype.definedMethods = new Set();
+
+    // attach scopes, joints, relations and methods to tables
+    // these are the only ones extendable after creation
+    this.attachScopesToTableClass(ExtendedTableClass, scopes);
+    this.attachJointsToTableClass(ExtendedTableClass, joints);
+    this.attachRelationsToTableClass(ExtendedTableClass, relations);
+    this.attachMethodsToTableClass(ExtendedTableClass, methods);
+
+    // return the extended table class
+    return ExtendedTableClass;
+  }
+
+  attachScopesToTableClass(TableClass, scopes) {
+    // keep a record of defined scopes
+    Object.keys(scopes).forEach((name) => {
+      TableClass.prototype.definedScopes.add(name);
+    });
+
+    // process and merge scopes with table class
+    merge(
+      TableClass.prototype,
+      Object.keys(scopes).reduce((processed, name) => {
+        return merge(processed, {
+          [name](...args) {
+            scopes[name].apply(this, args);
+            // set the label of the last pushed scope
+            this.scopeTrack.relabelLastScope(name);
+            return this;
+          }
+        });
+      }, {})
+    );
+  }
+
+  attachJointsToTableClass(TableClass, joints) {
+    // keep a record of defined joints
+    Object.keys(joints).forEach((name) => {
+      TableClass.prototype.definedJoints.add(name);
+    });
+
+    // process and merge joints with table class
+    merge(
+      TableClass.prototype,
+      Object.keys(joints).reduce((processed, name) => {
+        // predefined joints never take arguments
+        return merge(processed, {
+          [name]() {
+            if (this.scopeTrack.hasJoint(name)) {
+              return this;
+            } else {
+              joints[name].call(this);
+              // set the label of the last pushed scope
+              this.scopeTrack.relabelLastScope(name);
+              // ensure that the last scope is a joint
+              this.scopeTrack.convertLastScopeToJoint();
+              return this;
+            }
+          }
+        });
+      }, {})
+    );
+  }
+
+  attachRelationsToTableClass(TableClass, relations) {
+    // keep a record of defined relations
+    Object.keys(relations).forEach((name) => {
+      TableClass.prototype.definedRelations.add(name);
+    });
+
+    // process and merge relations with table class
+    merge(
+      TableClass.prototype,
+      Object.keys(relations).reduce((processed, name) => {
+        // const relation = relations[name];
+        return merge(processed, {
+          [name](model) {
+            if (model) {
+              return relations[name].bind(this)().setName(name).forModel(model);
+            } else {
+              return relations[name].bind(this)().setName(name);
+            }
+          }
+        });
+      }, {})
+    );
+  }
+
+  attachMethodsToTableClass(TableClass, methods) {
+    // keep a record of defined methods
+    Object.keys(methods).forEach((name) => {
+      TableClass.prototype.definedMethods.add(name);
+    });
+
+    // process and merge relations with table class
+    merge(
+      TableClass.prototype,
+      Object.keys(methods).reduce((processed, name) => {
+        return merge(processed, {[name]: methods[name]});
+      }, {})
+    );
+  }
+}
+
+module.exports = Orm;
+</file>
+
+<file path="src/Scope.js">
+class Scope {
+  constructor(closure, label, isJoint=false) {
+    this.closure = closure;
+    this.label = label;
+    this.isJoint = !!isJoint;
+  }
+
+  apply(q) {
+    this.closure(q);
+    return q;
+  }
+}
+
+module.exports = Scope;
+</file>
+
+<file path="src/Scoper.js">
+/**
+ * Usage:
+ *
+ * 'eagerLoader'
+ * new Scoper([
+ *   {key: 'posts', scope(t) { t.eagerLoad(['posts']); }}
+ *   {key: 'posts.tags', scope(t) { t.eagerLoad['posts.tags']; }}
+ *   {key: 'posts.comments', scope(t) { t.eagerLoad['posts.comments']; }}
+ *   {key: 'posts.tags.posts', scope(t) { t.eagerLoad['posts.tags.posts']; }}
+ * ]);
+ *
+ * 'filterer'
+ * new Scoper([
+ *   {key: 'posts.ids', scope(t, ids=[]) {
+ *     if (ids.length > 0) {
+ *       t.posts().join(t).whereIn('posts.id', ids);
+ *     }
+ *   }},
+ *
+ *   {key: 'name', scope(t, val) { t.where('name', like, val); }}
+ *   {key: 'posts.count.gte', scope(t, val) {
+ *     val = parseInt(val, 10);
+ *     if (isFinite(val)) {
+ *       t.posts().join(t).groupBy(t.keyCol()).having(t.raw('count(posts.id)'), '>=', val)
+ *     }
+ *   }}
+ * ]);
+ */
+
+const {isArray, isObject} = require('lodash');
+
+class Scoper {
+  constructor(scopes=[]) {
+    this.scopes = new Map();
+
+    this.addScopes(scopes);
+  }
+
+  addScopes(scopes=[]) {
+    if (isObject(scopes) && !isArray(scopes)) {
+      scopes = Object.keys(scopes).map((k) => ({key: k, scope: scopes[k]}));
+    }
+
+    scopes.forEach(({key, scope}) => {
+      this.scopes.set(key, scope);
+    });
+
+    return this;
+  }
+
+  addScope({key, scope}) {
+    return this.addScopes([{key, scope}]);
+  }
+
+  merge(scoper) {
+    Array.from(scoper.scopes.keys()).forEach((k) => {
+      this.scopes.set(k, scoper.scopes.get(k));
+    });
+
+    return this;
+  }
+
+  apply(table, params) {
+    const actionableParams = this.actionableParams(params);
+
+    return Promise.all(actionableParams
+      .filter(({key}) => this.scopes.has(key))
+      .map(({key, val}) => {
+        return this.scopes.get(key).bind(this)(table, val, key);
+      }, table)).then(() => table)
+    ;
+  }
+
+  actionableParams(params={}) {
+    if (isArray(params)) {
+      return params.reduce((actionableParams, param) => {
+        return actionableParams.concat([{
+          key: param, val: null
+        }]);
+      }, []);
+    } else if (isObject(params)) {
+      return Object.keys(params).reduce((actionableParams, param) => {
+        return actionableParams.concat([{
+          key: param, val: params[param]
+        }]);
+      }, []);
+    } else {
+      throw new Error('invalid params');
+    }
+  }
+}
+
+module.exports = Scoper;
+</file>
+
+<file path="src/Shape.js">
+/**
+ * Promise based validation of input
+ *
+
+const Shape = require('shape-errors');
+const s = new Shape({
+  user_id: (userId) => userExists(userId).then((exists) => exists ? null : 'invalid'),
+  name: (name, {user_id}) => findUserByName(name).then(
+    (user) => user.id === user_id ? null : 'invalid'
+  )
+})
+
+s.errors(data).then(({result, errors}) => {})
+*/
+
+const {assign, toPlainObject} = require('lodash');
+
+const isUsableObject = require('isusableobject');
+
+class Shape {
+  constructor(validations=[]) {
+    this.validations = new Map();
+
+    this.addValidations(validations);
+  }
+
+  addValidations(validations=[]) {
+    if (isUsableObject(validations)) {
+      validations = toPlainObject(validations);
+      validations = Object.keys(validations).map((k) => ({key: k, validation: validations[k]}));
+    }
+
+    validations.forEach(({key, validation}) => {
+      this.validations.set(key, validation);
+    });
+
+    return this;
+  }
+
+  addValidation({key, validation}) {
+    this.validations.set(key, validation);
+    return this;
+  }
+
+  merge(validator) {
+    Array.from(validator.validation.keys()).forEach((k) => {
+      this.validations.set(k, validator.validations.get(k));
+    });
+
+    return this;
+  }
+
+  errors(input={}) {
+    const invalidInputKeysErr = Object.keys(input)
+      .filter((k) => {
+        return Array.from(this.validations.keys()).indexOf(k) === -1;
+      })
+      .reduce((err, k) => ({
+        ...err,
+        [k]: 'invalid key'
+      }), {})
+    ;
+
+    return Promise.all(
+      Array.from(this.validations.keys()).map((key) => {
+        const err = this.validations.get(key)(input[key], input, key);
+
+        if (err instanceof Promise) {
+          return err.then((err) => {
+            return {key, err};
+          });
+        } else if (err instanceof Shape) {
+          return err.errors(input[key]).then((err) => {
+            return {key, err};
+          });
+        } else {
+          return {key, err};
+        }
+      })
+    )
+    .then((checks) => {
+      if (checks.filter(({err}) => !!err).length === 0 && Object.keys(invalidInputKeysErr).length === 0) {
+        return null;
+      } else {
+        return checks.reduce((all, {key, err}) => {
+          return assign(all, {[key]: err});
+        }, invalidInputKeysErr);
+      }
+    });
+  }
+}
+
+module.exports = Shape;
+</file>
+
+<file path="src/Table.js">
+/*
+{
+  // the table's name, is required
+  name: null,
+
+  // table properties
+  props: {
+    key: 'id',
+    // default key column, can be ['user_id', 'post_id'] for composite keys
+    uuid: false,
+    // by default we don't assume that you use an auto generated db id
+    perPage: 25,
+    // standard batch size per page used by `forPage` method
+    // forPage method uses offset
+    // avoid that and use a keyset in prod (http://use-the-index-luke.com/no-offset)
+    timestamps: false
+    // set to `true` if you want auto timestamps or
+    // timestamps: ['created_at', 'updated_at'] (these are defaults when `true`)
+    // will be assigned in this order only
+  },
+
+  // predefined scopes on the table
+  scopes: {},
+  // predefined joints on the table
+  joints: {},
+  // relations definitions for the table
+  relations: {},
+  // table methods defintions
+  methods: {}
+}
+*/
+
+const md5 = require('md5');
+const uuid = require('uuid');
+const isUsableObject = require('isusableobject');
+const {
+  isArray,
+  isString,
+  isDate,
+  isNumber,
+  isFunction,
+  assign,
+  merge,
+  toPlainObject
+} = require('lodash');
+
+const Scope = require('./Scope');
+const Scoper = require('./Scoper');
+const Track = require('./Track');
+
+const HasOne = require('./relations/HasOne');
+const HasMany = require('./relations/HasMany');
+const HasManyThrough = require('./relations/HasManyThrough');
+const BelongsTo = require('./relations/BelongsTo');
+const ManyToMany = require('./relations/ManyToMany');
+const MorphOne = require('./relations/MorphOne');
+const MorphMany = require('./relations/MorphMany');
+const MorphTo = require('./relations/MorphTo');
+
+class Table {
+  constructor(orm) {
+    this.orm = orm;
+    this.scopeTrack = new Track();
+
+    if (this.orm.cache) {
+      this.cache = this.orm.cache.hash(`tabel__${this.tableName()}`);
+    }
+  }
+
+  /**
+   * get the tablename
+   * @return {string} the tableName
+   */
+  tableName() {
+    return this.name;
+  }
+
+  /**
+   * knex.raw helper
+   * @param  {string} expr     raw expression
+   * @param  {Array}  bindings bindings for the expression
+   * @return {knex.raw}        raw expr
+   */
+  raw(expr, bindings=[]) {
+    return this.orm.raw(expr, bindings);
+  }
+
+  /**
+   * just return a raw knex query for this table
+   * @return {knex.query} a fresh knex query for table
+   */
+  rawQuery() {
+    return this.orm.knex(this.tableName());
+  }
+
+  /**
+   * get a new query instance for this table, with a few flags
+   * set on the query object used by the orm
+   * @return {knex.query} a fresh knex query for table with orm flags
+   */
+  newQuery() {
+    return this.attachOrmNSToQuery(
+      this.orm.knex(this.tableName())
+    );
+  }
+
+  /**
+   * attach _orm to knex query with required flags
+   * @param  {knex.query} q knex query
+   * @return {knex.query} query with namespace
+   */
+  attachOrmNSToQuery(q) {
+    q._orm = {
+      // used by cache processor
+      cacheEnabled: false,
+      cacheLifetime: null,
+
+      // transaction being used on the query
+      trx: null,
+
+      // relations to be eagerloaded on the query
+      eagerLoads: {},
+
+      // map to be applied to the query result
+      maps: []
+    };
+
+    return q;
+  }
+
+  /**
+   * get a fully scoped query, with flags for whether this is a count query or not.
+   * the counting function sets columns it counts on smartly
+   * @return {knex.query} table's query object with scopeTrack applied
+   */
+  query() {
+    const q = this.newQuery();
+
+    // apply the scopeTrack on the query
+    this.scopeTrack.apply(q);
+
+    if (this.scopeTrack.hasScope('select')) {
+      return q;
+    } else {
+      return q.select(this.c('*'));
+    }
+  }
+
+  /**
+   * load columns of the table
+   * @return {Promise} a promise which resolves when table columns have loaded
+   */
+  load() {
+    return this.newQuery().columnInfo().then((columns) => {
+      this.orm.tableColumns.set(this.tableName(), columns);
+      return this;
+    });
+  }
+
+  /**
+   * get a promise of columns in the table
+   * @return {Promise} promise containing array of table's columnNames
+   */
+  columns() {
+    if (this.orm.tableColumns.has(this.tableName())) {
+      return Promise.resolve(
+        Object.keys(this.orm.tableColumns.get(this.tableName()))
+      );
+    } else {
+      return this.load().then(() => this.columns());
+    }
+  }
+
+  /**
+   * qualified column name helper
+   * @param  {mixed} col column or [columns]
+   * @return {mixed} qualified column name(s)
+   */
+  c(col) {
+    if (isArray(col)) {
+      return col.map((c) => this.c(c));
+    }
+
+    if (isString(col)) {
+      return col.indexOf('.') > -1 ? col : `${this.tableName()}.${col}`;
+    }
+
+    return col;
+  }
+
+  /**
+   * get the key of the table
+   * @return {mixed} get the key property
+   */
+  key() {
+    return this.props.key;
+  }
+
+  /**
+   * qualified column of key(s)
+   * @return {mixed} qualified key column(s)
+   */
+  keyCol() {
+    return this.c(this.key());
+  }
+
+  /**
+   * chain new scopes to the table's scopeTrack
+   * @param  {function} closure op to be applied on the query
+   * @param  {string} label label of the scope, optional
+   * @return {this} current instance
+   */
+  scope(closure, label='scope') {
+    this.scopeTrack.push(new Scope(closure, label));
+    return this;
+  }
+
+  /**
+   * chain a new joint to the table's scopeTrack.
+   * will be run only once, if another with same label has run before
+   * @param  {function} closure op to be applied on the query
+   * @param  {string} label  label of the joint, optional
+   * @return {this} current instance
+   */
+  joint(closure, label='joint') {
+    this.scopeTrack.push(new Scope(closure, label, true));
+    return this;
+  }
+
+  /**
+   * fork the table and its scopes so that different scopes can be applied
+   * to both instances further
+   * @return {this.constructor} forked table instance
+   */
+  fork() {
+    const forkedTable = new this.constructor(this.orm);
+    forkedTable.scopeTrack = this.scopeTrack.fork();
+
+    return forkedTable;
+  }
+
+  /**
+   * fork the table free of scopes
+   * @return {this.constructor} forked and clean table instance
+   */
+  fresh() {
+    return new this.constructor(this.orm);
+  }
+
+  /**
+   * helper to refer to other tables. carries over transaction
+   * and settings
+   * @param  {string} tableName name of table you want
+   * @return {Table} table instance for tableName
+   */
+  table(tableName) {
+    const q = this.query();
+
+    const tbl = this.orm.table(tableName);
+
+    if (q._orm.trx !== null) {
+      tbl.transacting(q._orm.trx);
+    }
+
+    return tbl;
+  }
+
+  /**
+   * shorthand for table
+   * @param  {string} tableName name of table you want
+   * @return {Table} table instance for tableName
+   */
+  tbl(tableName) {
+    return this.table(tableName);
+  }
+
+  /**
+   * don't scope any rows
+   * @return {this} current instance
+   */
+  whereFalse() {
+    return this.scope((q) => q.whereRaw('?', [false]), 'whereFalse');
+  }
+
+  /**
+   * apply a where condition on the key(s) with scopes as planned
+   * @param  {mixed} val value(s) to match the key(s) against
+   * @return {this} current instance
+   *
+   * whereKey(1)
+   * whereKey({id: 1})
+   * whereKey({post_id: 1, tag_id: 2})
+   * whereKey([1,2,3,4]);
+   * whereKey([{post_id: 1, tag_id: 2}, {post_id: 1, tag_id:2}])
+   */
+  whereKey(val) {
+    if (isArray(val)) {
+      return this.whereIn(this.key(), val);
+    } else {
+      if (isArray(this.key())) {
+        if (isUsableObject(val)) {
+          val = toPlainObject(val);
+          return this.where(this.key().reduce((conditions, k) => {
+            return assign(conditions, {[k]: val[k]});
+          }, {}));
+        } else {
+          return this.where(this.key().reduce((conditions, k) => {
+            return assign(conditions, {[k]: val});
+          }, {}));
+        }
+      } else {
+        return this.where({[this.key()]: val});
+      }
+    }
+  }
+
+  /**
+   * apply an orWhere condition on the key(s) with scopes as planned
+   * @param  {mixed} val value(s) to match the key(s) against
+   * @return {this} current instance
+   *
+   * orWhereKey(1)
+   * orWhereKey({id: 1})
+   * orWhereKey({post_id: 1, tag_id: 2})
+   * orWhereKey([1,2,3,4]);
+   * orWhereKey([{post_id: 1, tag_id: 2}, {post_id: 1, tag_id:2}])
+   */
+  orWhereKey(val) {
+    if (isArray(val)) {
+      return this.orWhereIn(this.key(), val);
+    } else {
+      if (isArray(this.key())) {
+        if (isUsableObject(val)) {
+          val = toPlainObject(val);
+          return this.orWhere(this.key().reduce((conditions, k) => {
+            return assign(conditions, {[k]: val[k]});
+          }, {}));
+        } else {
+          return this.orWhere(this.key().reduce((conditions, k) => {
+            return assign(conditions, {[k]: val});
+          }, {}));
+        }
+      } else {
+        return this.orWhere({[this.key()]: val});
+      }
+    }
+  }
+
+  /**
+   * scope a where condition
+   * @param  {mixed} args conditions
+   * @return {this} current instance
+   */
+  where(...args) {
+    if (args.length === 1) {
+      if (isUsableObject(args[0])) {
+        const conditions = toPlainObject(args[0]);
+
+        return Object.keys(conditions).reduce(
+          (table, field) => table.where(field, '=', conditions[field]),
+          this
+        );
+      } else if(isFunction(args[0])) {
+        return this.scope((q) => q.where(args[0]), 'where');
+      }
+    }
+
+    if (args.length === 2) {
+      const [field, val] = args;
+      return this.where(field, '=', val);
+    }
+
+    if (args.length === 3) {
+      const [field, op, val] = args;
+
+      switch (op.toLowerCase()) {
+        case 'in': return this.whereIn(field, val);
+        case 'not in': return this.whereNotIn(field, val);
+        case 'between': return this.whereBetween(field, val);
+        case 'not between': return this.whereNotBetween(field, val);
+        default: return this.scope((q) => q.where(this.c(field), op, val), 'where');
+      }
+    }
+
+    return this;
+  }
+
+  /**
+   * scope an orWhere condition
+   * @param  {mixed} args conditions
+   * @return {this} current instance
+   */
+  orWhere(...args) {
+    if (args.length === 1) {
+      if (isUsableObject(args[0])) {
+        const conditions = toPlainObject(args[0]);
+
+        return Object.keys(conditions).reduce(
+          (table, field) => table.orWhere(field, '=', conditions[field]),
+          this
+        );
+      } else if (isFunction(args[0])) {
+        return this.scope((q) => q.orWhere(args[0]), 'where');
+      }
+    }
+
+    if (args.length === 2) {
+      const [field, val] = args;
+      return this.where(field, '=', val);
+    }
+
+    if (args.length === 3) {
+      const [field, op, val] = args;
+
+      switch (op.toLowerCase()) {
+        case 'in': return this.orWhereIn(field, val);
+        case 'not in': return this.orWhereNotIn(field, val);
+        case 'between': return this.orWhereBetween(field, val);
+        case 'not between': return this.orWhereNotBetween(field, val);
+        default: return this.scope((q) => q.orWhere(this.c(field), op, val), 'orWhere');
+      }
+    }
+
+    return this;
+  }
+
+  /**
+   * scope a whereNot condition
+   * @param  {mixed} args conditions
+   * @return {this} current instance
+   */
+  whereNot(...args) {
+    if (args.length === 1) {
+      if (isUsableObject(args[0])) {
+        const conditions = toPlainObject(args[0]);
+
+        return Object.keys(conditions).reduce(
+          (table, field) => table.whereNot(field, '=', conditions[field]),
+          this
+        );
+      } else if (isFunction(args[0])) {
+        return this.scope((q) => q.whereNot(args[0]), 'whereNot');
+      }
+    }
+
+    if (args.length === 2) {
+      const [field, val] = args;
+      return this.whereNot(field, '=', val);
+    }
+
+    if (args.length === 3) {
+      const [field, op, val] = args;
+
+      switch (op.toLowerCase()) {
+        case 'in': return this.whereNotIn(field, val);
+        case 'not in': return this.whereIn(field, val);
+        case 'between': return this.whereNotBetween(field, val);
+        case 'not between': return this.whereBetween(field, val);
+        default: return this.scope((q) => q.whereNot(this.c(field), op, val), 'whereNot');
+      }
+    }
+
+    return this;
+  }
+
+  /**
+   * scope an orWhereNot condition
+   * @param  {mixed} args conditions
+   * @return {this} current instance
+   */
+  orWhereNot(...args) {
+    if (args.length === 1) {
+      if (isUsableObject(args[0])) {
+        const conditions = toPlainObject(args[0]);
+
+        return Object.keys(conditions).reduce(
+          (table, field) => table.orWhereNot(field, '=', conditions[field]),
+          this
+        );
+      } else if (isFunction(args[0])) {
+        return this.scope((q) => q.orWhereNot(args[0]), 'orWhereNot');
+      }
+    }
+
+    if (args.length === 2) {
+      const [field, val] = args;
+      return this.orWhereNot(field, '=', val);
+    }
+
+    if (args.length === 3) {
+      const [field, op, val] = args;
+
+      switch (op.toLowerCase()) {
+        case 'in': return this.orWhereNotIn(field, val);
+        case 'not in': return this.orWhereIn(field, val);
+        case 'between': return this.orWereNotBetween(field, val);
+        case 'not between': return this.orWhereBetween(field, val);
+        default: return this.scope((q) => q.orWhereNot(this.c(field), op, val), 'orWhere');
+      }
+    }
+
+    return this;
+  }
+
+  /**
+   * scope a whereIn condition
+   * @param  {string|[string]} field field name
+   * @param  {[mixed]} vals values to match against
+   * @return {this} current instance
+   *
+   * whereIn('id', [1,2,3,4])
+   * whereIn(['user_id', 'post_id'], [{user_id: 1, post_id: 2}, {user_id: 3, post_id: 5}])
+   */
+  whereIn(field, vals=[]) {
+    if (vals.length === 0) {
+      return this.whereFalse();
+    } else {
+      if (isArray(field)) {
+        return this.whereRaw(
+          `(${this.c(field).join(',')}) in (${vals.map(() => `(${field.map(() => '?').join(',')})`).join(',')})`,
+          vals.map((v) => field.map((f) => v[f])).reduce((all, item) => all.concat(item), [])
+        );
+      } else {
+        return this.scope((q) => q.whereIn(this.c(field), vals), 'whereIn');
+      }
+    }
+  }
+
+  /**
+   * scope an orWhereIn condition
+   * @param  {string|[string]} field field name
+   * @param  {[mixed]} vals values to match against
+   * @return {this} current instance
+   *
+   * orWhereIn('id', [1,2,3,4])
+   * orWhereIn(['user_id', 'post_id'], [{user_id: 1, post_id: 2}, {user_id: 3, post_id: 5}])
+   *
+   */
+  orWhereIn(field, vals=[]) {
+    if (vals.length === 0) {
+      return this;
+    } else {
+      if (isArray(field)) {
+        return this.orWhereRaw(
+          `(${this.c(field).join(',')}) in (${vals.map(() => `(${field.map(() => '?').join(',')})`).join(',')})`,
+          vals.map((v) => field.map((f) => v[f])).reduce((all, item) => all.concat(item), [])
+        );
+      } else {
+        return this.scope((q) => q.orWhereIn(this.c(field), vals), 'orWhereIn');
+      }
+    }
+  }
+
+  /**
+   * scope a whereNotIn condition
+   * @param  {string|[string]} field field name
+   * @param  {[mixed]} vals values to match against
+   * @return {this} current instance
+   */
+  whereNotIn(field, vals=[]) {
+    if (vals.length === 0) {
+      return this;
+    } else {
+      if (isArray(field)) {
+        return this.whereRaw(
+          `(${this.c(field).join(',')}) not in (${vals.map(() => `(${field.map(() => '?').join(',')})`).join(',')})`,
+          vals.map((v) => field.map((f) => v[f])).reduce((all, item) => all.concat(item), [])
+        );
+      } else {
+        return this.scope((q) => q.whereNotIn(this.c(field), vals), 'whereNotIn');
+      }
+    }
+  }
+
+  /**
+   * scope a whereNotIn condition
+   * @param  {string|[string]} field field name
+   * @param  {[mixed]} vals values to match against
+   * @return {this} current instance
+   */
+  orWhereNotIn(field, vals=[]) {
+    if (vals.length === 0) {
+      return this;
+    } else {
+      if (isArray(field)) {
+        return this.orWhereRaw(
+          `(${this.c(field).join(',')}) not in (${vals.map(() => `(${field.map(() => '?').join(',')})`).join(',')})`,
+          vals.map((v) => field.map((f) => v[f])).reduce((all, item) => all.concat(item), [])
+        );
+      } else {
+        return this.scope((q) => q.orWhereNotIn(this.c(field), vals), 'orWhereNotIn');
+      }
+    }
+  }
+
+  /**
+   * scope a whereNull condition
+   * @param  {string} field field name
+   * @return {this} current instance
+   */
+  whereNull(field) {
+    return this.scope((q) => q.whereNull(this.c(field)), 'whereNull');
+  }
+
+  /**
+   * scope an orWhereNull condition
+   * @param  {string} field field name
+   * @return {this} current instance
+   */
+  orWhereNull(field) {
+    return this.scope((q) => q.orWhereNull(this.c(field)), 'orWhereNull');
+  }
+
+  /**
+   * scope a whereNotNull condition
+   * @param  {string} field field name
+   * @return {this} current instance
+   */
+  whereNotNull(field) {
+    return this.scope((q) => q.whereNotNull(this.c(field)), 'whereNotNull');
+  }
+
+  /**
+   * scope an orWhereNotNull condition
+   * @param  {string} field field name
+   * @return {this} current instance
+   */
+  orWhereNotNull(field) {
+    return this.scope((q) => q.whereNotNull(this.c(field)), 'orWhereNotNull');
+  }
+
+  /**
+   * scope a whereBetween condition
+   * @param  {string} field field name
+   * @param  {[mixed]} range range of vals
+   * @return {this} current instance
+   */
+  whereBetween(field, [min, max]) {
+    return this.scope((q) => q.whereBetween(this.c(field), [min, max]), 'whereBetween');
+  }
+
+  /**
+   * scope a orWhereBetween condition
+   * @param  {string} field field name
+   * @param  {[mixed]} range range of vals
+   * @return {this} current instance
+   */
+  orWhereBetween(field, [min, max]) {
+    return this.scope((q) => q.orWhereBetween(this.c(field), [min, max]), 'orWhereBetween');
+  }
+
+  /**
+   * scope a whereNotBetween condition
+   * @param  {string} field field name
+   * @param  {[mixed]} range range of vals
+   * @return {this} current instance
+   */
+  whereNotBetween(field, [min, max]) {
+    return this.scope((q) => q.whereNotBetween(this.c(field), [min, max]), 'whereNotBetween');
+  }
+
+  /**
+   * scope a orWhereNotBetween condition
+   * @param  {string} field field name
+   * @param  {[mixed]} range range of vals
+   * @return {this} current instance
+   */
+  orWhereNotBetween(field, [min, max]) {
+    return this.scope((q) => q.orWhereNotBetween(this.c(field), [min, max]), 'orWhereNotBetween');
+  }
+
+  /**
+   * scope a whereRaw condition
+   * @param  {string} condition raw where condition
+   * @param  {[mixed]} bindings condition bindings
+   * @return {this} current instance
+   */
+  whereRaw(condition, bindings) {
+    return this.scope((q) => q.whereRaw(condition, bindings), 'whereRaw');
+  }
+
+  /**
+   * scope a orWhereRaw condition
+   * @param  {string} condition raw where condition
+   * @param  {[mixed]} bindings condition bindings
+   * @return {this} current instance
+   */
+  orWhereRaw(condition, bindings) {
+    return this.scope((q) => q.orWhereRaw(condition, bindings), 'orWhereRaw');
+  }
+
+  /**
+   * scope a transaction
+   * @param  {knex.transaction} trx the ongoing transaction
+   * @return {this} current instance
+   */
+  transacting(trx) {
+    return this.scope((q) => { q._orm.trx = trx; q.transacting(trx); }, 'transacting');
+  }
+
+  /**
+   * scope for a page number
+   * @param  {int} page page number
+   * @param  {int} perPage records per page
+   * @return {this} current instance
+   */
+  forPage(page, perPage) {
+    page = parseInt(page, 10);
+    page = page < 1 ? 1 : page;
+    perPage = (isNumber(perPage) && perPage > 0) ? perPage : this.props.perPage;
+
+    const [limit, offset] = [perPage, ((page - 1) * perPage)];
+
+    return this.limit(limit).offset(offset);
+  }
+
+  /**
+   * apply a scope which sets an offset
+   * @param  {int} offset offset to be set on the query
+   * @return {this} current instance
+   */
+  offset(offset) {
+    return this.scope((q) => q.offset(offset), 'offset');
+  }
+
+  /**
+   * apply a scope which sets a limit on the query
+   * @param  {int} limit limit to be set on the query
+   * @return {this} current instance
+   */
+  limit(limit) {
+    return this.scope((q) => q.limit(limit), 'limit');
+  }
+
+  /**
+   * apply a scope which sets an order on the query
+   * @param  {string} field column by which to order
+   * @param  {string} direction should be 'asc', 'desc'
+   * @return {this} current instance
+   */
+  orderBy(field, direction) {
+    return this.scope((q) => q.orderBy(this.c(field), direction), 'orderBy');
+  }
+
+  /**
+   * apply a scope which sets an orderByRaw on the query
+   * @param  {string} sql sql for the order by
+   * @param {array} bindings bindings for orderByRaw
+   * @return {this} current instance
+   */
+  orderByRaw(sql, bindings) {
+    return this.scope((q) => q.orderByRaw(sql, bindings), 'orderByRaw');
+  }
+
+  /**
+   * apply a scope which sets a groupBy on the query
+   * @param  {...string} args columns to group by
+   * @return {this} current instance
+   */
+  groupBy(...args) {
+    return this.scope((q) => q.groupBy(...this.c(args)), 'groupBy');
+  }
+
+  /**
+   * apply a scope which sets a groupByRaw on the query
+   * @param  {string} sql sql for the group by
+   * @param {array} bindings bindings for groupBy
+   * @return {this} current instance
+   */
+  groupByRaw(sql, bindings) {
+    return this.scope((q) => q.groupByRaw(sql, bindings), 'groupByRaw');
+  }
+
+  /**
+   * apply a scope which sets a having clause on the query
+   * @param  {string} col column
+   * @param  {op} op  operator
+   * @param  {val} val value
+   * @return {this} current instance
+   */
+  having(col, op, val) {
+    return this.scope((q) => q.having(col, op, val), 'having');
+  }
+
+  /**
+   * apply a scope which sets a having clause on the query
+   * @param  {string} sql sql string for the having clause
+   * @param  {array} bindings bindings for the sql
+   * @return {this} current instance
+   */
+  havingRaw(sql, bindings) {
+    return this.scope((q) => q.havingRaw(sql, bindings), 'havingRaw');
+  }
+
+  /**
+   * apply a scope which sets a distinct clause on the query
+   * @return {this} current instance
+   */
+  distinct() {
+    return this.scope((q) => q.distinct(), 'distinct');
+  }
+
+  /**
+   * apply a scope to select some columns
+   * @param  {mixed} cols the columns to select
+   * @return {this} current instance
+   */
+  select(...cols) {
+    return this.scope((q) => { q.select(this.c(cols)); }, 'select');
+  }
+
+  /**
+   * apply a scope to join a table with this Table
+   * @param {string} tableName to join
+   * @param {...mixed} args join conditions
+   * @return {this} current instance
+   */
+  join(tableName, ...args) {
+    if (isFunction(args[0])) {
+      const joiner = args[0];
+      return this.joint((q) => { q.join(tableName, joiner); }, `join${tableName}${md5(joiner.toString())}`);
+    } else {
+      return this.joint((q) => { q.join(tableName, ...args); }, `join${tableName}${md5(args.toString())}`);
+    }
+  }
+
+  /**
+   * apply a scope to leftJoin a table with this Table
+   * @param {string} tableName to join
+   * @param {...mixed} args join conditions
+   * @return {this} current instance
+   */
+  leftJoin(tableName, ...args) {
+    if (isFunction(args[0])) {
+      const joiner = args[0];
+      return this.joint((q) => { q.leftJoin(tableName, joiner); }, `join${tableName}${md5(joiner.toString())}`);
+    } else {
+      return this.joint((q) => { q.leftJoin(tableName, ...args); }, `join${tableName}${md5(args.toString())}`);
+    }
+  }
+
+  /**
+   * apply a scope which enables a cache on the current query
+   * @param  {int} lifetime lifetime in milliseconds
+   * @return {this} current instance
+   */
+  remember(lifetime) {
+    return this.scope((q) => {
+      q._orm.cacheEnabled = true;
+      q._orm.cacheLifetime = lifetime;
+    }, 'cache');
+  }
+
+  /**
+   * apply a debug scope on the query
+   * @param {Boolean} flag true/false
+   * @return {this} current instance
+   */
+  debug(flag=true) {
+    return this.scope((q) => q.debug(flag));
+  }
+
+  /**
+   * add a scope to eager-load various relations
+   * @param  {...mixed} eagerLoads relations to eager-load with constraints
+   * @return {this} current instance
+   */
+  eagerLoad(...eagerLoads) {
+    eagerLoads = this.parseEagerLoads(eagerLoads);
+    return this.scope((q) => { assign(q._orm.eagerLoads, eagerLoads); }, 'eagerLoad');
+  }
+
+  /**
+   * parse and eagerLoads argument
+   * @param  {mixed} eagerLoads eagerLoads to be parsed, {} or []
+   * @return {this} current instance
+   */
+  parseEagerLoads(eagerLoads) {
+    // if eagerLoads is of the form ['foo', 'foo.bar', {'foo.baz': (t) => { t.where('active', true); }}]
+    // then use a place-holder constraint for 'foo' & 'foo.bar'
+    // and reduce to form {'rel1': constraint1, 'rel2': constraint2}
+    if (isArray(eagerLoads)) {
+      return this.parseEagerLoads(
+        eagerLoads.map((eagerLoad) => {
+          if (isUsableObject(eagerLoad)) {
+            return toPlainObject(eagerLoad);
+          } else {
+            return {[eagerLoad]: () => {}};
+          }
+        }).reduce((eagerLoadsObject, eagerLoad) => {
+          return assign(eagerLoadsObject, eagerLoad);
+        }, {})
+      );
+    }
+
+    // processing the object form of eagerLoads
+    return Object.keys(eagerLoads)
+      .reduce((allRelations, relation) => {
+        if (relation.indexOf('.') === -1) {
+          return allRelations.concat([relation]);
+        } else {
+          // foo.bar.baz
+          // ->
+          // foo
+          // foo.bar
+          // foo.bar.baz
+          return allRelations.concat(
+            relation.split('.').reduce((relationParts, part) => {
+              return relationParts.concat([relationParts.slice(-1).concat([part]).join('.')]);
+            }, [])
+          );
+        }
+      }, [])
+      .reduce((parsedEagerLoads, relation) => {
+        if (relation in eagerLoads) {
+          return assign(parsedEagerLoads, {[relation]: eagerLoads[relation]});
+        } else {
+          return assign(parsedEagerLoads, {[relation]: () => {}});
+        }
+      }, {})
+    ;
+  }
+
+  /**
+   * clear table's cache
+   * @return {Promise} promise for clearing table's cache
+   */
+  clearCache() {
+    return this.cache.clear().then(() => this);
+  }
+
+  /**
+   * uncache the query chain
+   * @param {options} options whether we are forgetting count or rows
+   * @return {Promise} current instance
+   */
+  forget(options={count: false}) {
+    const q = options.count ? this.countQuery() : this.query();
+    const key = this.queryCacheKey(q);
+
+    return this.cache.del(key).then(() => this);
+  }
+
+  /**
+   * process the result of a query, strip table's name,
+   * replace '.' with '__' in columns with different table-prefix,
+   * parse count if the query is a count query
+   * @param  {mixed} result result fetched for the query
+   * @param  {options} options whether we are fetching count results
+   * @return {mixed} the processed result
+   */
+  processResult(result, options) {
+    const {count} = isUsableObject(options) ? toPlainObject(options) : {count: false};
+
+    if (count === true) {
+      // result[0].count is how knex gives count query results
+      if (isPostgres(this.orm)) {
+        return parseInt(result[0].count, 10);
+      } else if (isMysql(this.orm)) {
+        return result[0]['count(*)'];
+      } else {
+        throw new UnsupportedDbError;
+      }
+    } else if (isArray(result)) {
+      // processing an array of response
+      return result.map((row) => this.processResult(row, {count}));
+    } else if (isUsableObject(result)) {
+      // processing individual model results
+      result = toPlainObject(result);
+      return Object.keys(result).reduce((processed, key) => {
+        if (key.indexOf('.') > -1) {
+          if (key.indexOf(this.tableName()) === 0) {
+            return assign(processed, {[key.split('.')[1]]: result[key]});
+          } else {
+            return assign(processed, {[key.split('.').join('__')]: result[key]});
+          }
+        } else {
+          return assign(processed, {[key]: result[key]});
+        }
+      }, {});
+    } else {
+      // processing other random values
+      return result;
+    }
+  }
+
+  /**
+   * eager load relations for an array of models
+   * @param  {array} models of models
+   * @param  {object} eagerLoads a processed eagerLoads with constraints
+   * @return {Promise} promise which resilves when all relations have loaded
+   */
+  loadRelations(models, eagerLoads) {
+    if ((isArray(models) && models.length === 0)) {
+      // don't do anything for empty values
+      return Promise.resolve(models);
+    }
+
+    return Promise.all(Object.keys(eagerLoads)
+      // filter all top level relations
+      .filter((relation) => relation.indexOf('.') === -1)
+      .map((relation) => {
+        // check for the relation actually being there
+        if (!this.definedRelations.has(relation)) {
+          throw new Error(`invalid relation ${relation}`);
+        }
+
+        return this[relation]()
+          .eagerLoad(this.subEagerLoads(relation, eagerLoads))
+          .constrain(eagerLoads[relation])
+          .load(models)
+        ;
+      })
+    ).then((results) => {
+      return results.reduce((mergedResult, result) => {
+        return merge(mergedResult, result);
+      }, models);
+    });
+  }
+
+  /**
+   * get the subEagerLoads for a relation, given a set of eagerLoads
+   * @param  {string} relation name of the relation
+   * @param  {object} eagerLoads {relationName: cosntraint} form eagerLoads
+   * @return {object} subEagerLoads of relation with constraints
+   */
+  subEagerLoads(relation, eagerLoads) {
+    return Object.keys(eagerLoads)
+      .filter((relationName) => {
+        return relationName.indexOf(relation) === 0 && relationName !== relation;
+      })
+      .map((relationName) => {
+        return relationName.split('.').slice(1).join('.');
+      })
+      .reduce((subEagerLoads, subRelationName) => {
+        return assign(subEagerLoads, {
+          [subRelationName]: eagerLoads[`${relation}.${subRelationName}`]
+        });
+      }, {})
+    ;
+  }
+
+  /**
+   * returns key which will be used to cache a query's result
+   * @param  {knex.query} q the query which is being used to fetch result
+   * @return {string} md5 hash of the query
+   */
+  queryCacheKey(q) {
+    const queryStr = q.toString();
+
+    const eagerLoadsStr = Object.keys(q._orm.eagerLoads)
+      .map((rel) => ({rel, constraint: q._orm.eagerLoads[rel]}))
+      .slice(0).sort((a, b) => {
+        return a.rel < b.rel ? -1 : 1;
+      })
+      .map(({rel, constraint}) => {
+        return `${rel}:${constraint.toString()}`;
+      })
+      .join('-')
+    ;
+
+    return [queryStr, eagerLoadsStr].map((s) => md5(s)).join('-');
+  }
+
+  /**
+   * get the first row for the scoped query
+   * @param  {...mixed} args conditions for scoping the query
+   * @return {Promise} promise which resolves the result
+   */
+  first(...args) {
+    return this.limit(1).all(...args).then((result) => (
+      result.length > 0 ? result[0] : null
+    ));
+  }
+
+  /**
+   * get all rows from the scoped query
+   * @param  {...mixed} args conditions for scoping the query
+   * @return {Promise} promise which resolves the result
+   */
+  all(...args) {
+    if (args.length === 1) {
+      return this.where(args[0]).all();
+    } else if (args.length >= 2) {
+      return this.where(...args).all();
+    }
+
+    const q = this.query();
+
+    // 1. Try to fetch results from cache
+    // 2. If there are any cached results, return results from cache, apply map to them, and return
+    // 3. If there aren't any cached results, run the query, get results, load relations
+    // 4. Cache the resulting dataset if needed
+    // 5. Apply maps to resulting dataset, and return
+
+    if (q._orm.cacheEnabled) {
+      const cacheKey = this.queryCacheKey(q);
+
+      return this.cache.get(cacheKey, null).then((models) => {
+        if (models === null) {
+          return q
+            .then((models) => this.processResult(models))
+            .then((models) => this.loadRelations(models, q._orm.eagerLoads))
+            .then((models) => {
+              return this.cache.set(cacheKey, models, q._orm.cacheLifetime).then(() => models);
+            })
+            .then((models) => models.map((m) => q._orm.maps.reduce((m, map) => map(m), m)))
+          ;
+        } else {
+          return models.map((m) => q._orm.maps.reduce((m, map) => map(m), m));
+        }
+      });
+    } else {
+      return q
+        .then((models) => this.processResult(models))
+        .then((models) => this.loadRelations(models, q._orm.eagerLoads))
+        .then((models) => models.map((m) => q._orm.maps.reduce((m, map) => map(m), m)))
+      ;
+    }
+  }
+
+  /**
+   * get query that'll be executed for counts
+   * @return {knex.query} query to be executed to get count of scoped rows
+   */
+  countQuery() {
+    return this.attachOrmNSToQuery(
+      this.orm.knex.count('*').from((q) => {
+        q.from(this.tableName());
+
+        this.scopeTrack.apply(q);
+
+        if (!this.scopeTrack.hasScope('select')) {
+          q.select(this.c('*'));
+        }
+
+        q.as('t1');
+      })
+    );
+  }
+
+  /**
+   * get count of the scoped result set. works well
+   * even when you have groupBy etc in your queries
+   * @param  {...mixed} args conditions for scoping the query
+   * @return {int} count of the result set
+   */
+  count(...args) {
+    if (args.length === 1) {
+      return this.where(args[0]).count();
+    } else if (args.length >= 2) {
+      return this.where(...args).count();
+    }
+
+    const q = this.countQuery();
+
+    if (q._orm.cacheEnabled) {
+      const cacheKey = this.queryCacheKey(q);
+
+      return this.cache.get(cacheKey, null).then((result) => {
+        if (result === null) {
+          return q.then((result) => {
+            return this.cache.set(cacheKey, result, q._orm.cacheLifetime).then(() => result);
+          }).then((result) => {
+            return this.processResult(result, {count: true});
+          });
+        } else {
+          return this.processResult(result, {count: true});
+        }
+      });
+    } else {
+      return q.then((result) => this.processResult(result, {count: true}));
+    }
+  }
+
+  /**
+   * check whether an 'orderBy' or an 'orderByRaw' clause exists
+   * in the this.scopeTrack. If not, return a fork with an orderBy clause
+   * based on key-columns
+   * @return {Table} ordered fork of current table
+   */
+  orderedFork() {
+    const labels = this.scopeTrack.scopes.map(({label}) => label);
+
+    if (labels.indexOf('orderBy') > -1 || labels.indexOf('orderByRaw') > -1) {
+      return this.fork();
+    } else {
+      if (isPostgres(this.orm)) {
+        return this.fork().orderByRaw(
+          `(${(isArray(this.key()) ? this.key() : [this.key()]).map((c) => `${this.c(c)}::text`).join(` || '-' || `)}) desc`
+        );
+      } else if (isMysql(this.orm)) {
+        return this.fork().orderByRaw(
+          `concat(${(isArray(this.key()) ? this.key() : [this.key()]).map((c) => `${this.c(c)}`).join(`, '-', `)}) desc`
+        );
+      } else {
+        throw new UnsupportedDbError;
+      }
+    }
+  }
+
+  /**
+   * perform a reduce operation on your scoped rows in batches
+   * @param {int} batchSize number of rows fetched per batch
+   * @param {function} reducer reducer of a batch
+   * @param {mixed} initialVal inital value for the reduce operation
+   * @return {mixed} result of the batchReduce operation
+   */
+  batchReduce(batchSize=1000, reducer=(() => {}), initialVal=null) {
+    const reduceBatchN = (batchNum, batchInitialVal) => {
+      return this.orderedFork().limit(batchSize).offset((batchNum-1) * batchSize).all()
+        .then((models) => {
+          try {
+            const batchResult = reducer(batchInitialVal, models);
+            if (models.length < batchSize) {
+              return batchResult;
+            } else {
+              return reduceBatchN(batchNum+1, batchResult);
+            }
+          } catch (err) {
+            throw err;
+          }
+        });
+    };
+
+    return reduceBatchN(1, initialVal);
+  }
+
+  /**
+   * perform a reduce operation on your scoped set of rows, by row
+   * @param {function} reducer reducer of a row
+   * @param {mixed} initialVal initial value for the reduce operation
+   * @return {mixed} result of the reduce operation
+   */
+  reduce(reducer=(() => {}), initialVal=null) {
+    return this.orderedFork().batchReduce(1000, (batchInitialVal, models) => {
+      return models.reduce((val, model) => reducer(val, model), batchInitialVal);
+    }, initialVal);
+  }
+
+  /**
+   * perform a map on your scoped set of rows, by row
+   * @param {function} map map of a row
+   * @return {mixed} result of map
+   */
+  map(map=(() => {})) {
+    return this.scope((q) => { q._orm.maps.push(map); }, 'map');
+  }
+
+  /**
+   * apply a scoper on the table
+   * @param {...mixed} scoper, or scoper config to be applied on the table
+   * @param {object} params for applying the scoper
+   * @return {this} current table instance
+   */
+  applyScoper(scoper={}, params={}) {
+    scoper = scoper instanceof Scoper ? scoper : (new Scoper(scoper));
+
+    return scoper.apply(this, params);
+  }
+
+  /**
+   * find a single model for supplied conditions
+   * @param  {...mixed} args conditions for finding the model
+   * @return {Promise} promise for found model
+   */
+  find(...args) {
+    switch (args.length) {
+      case 0: return this.first();
+      case 1: return ((val) => {
+        if (isUsableObject(val)) {
+          return this.where(val).first();
+        } else {
+          return this.whereKey(val).first();
+        }
+      })(...args);
+      default: return this.where(...args).first();
+    }
+  }
+
+  /**
+   * delete the scoped data set
+   * @param  {...mixed} args further conditions for deletion
+   * @return {Promise} promise for when deletion has completed
+   */
+  del(...args) {
+    switch (args.length) {
+      case 0: return this.query().del();
+      case 1: return ((condition) => {
+        if (isUsableObject(condition)) {
+          return this.where(condition).del();
+        } else {
+          // else we are deleting based on a key
+          return this.whereKey(condition).del();
+        }
+      })(...args);
+      default: return this.where(...args).del();
+    }
+  }
+
+  /**
+   * another version of del
+   * @param  {...mixed} args further conditions for deletion
+   * @return {Promise} promise for when deletion has completed
+   */
+  delete(...args) {
+    return this.del(...args);
+  }
+
+  /**
+   * truncate the table
+   * @return {Promise} promise for when truncate has completed
+   */
+  truncate() {
+    return this.newQuery().truncate();
+  }
+
+  /**
+   * get timestamp cols being used by the table
+   * @return {array} [createdAtCol, updatedAtCol]
+   */
+  timestampsCols() {
+    const timestamps = isArray(this.props.timestamps) ? this.props.timestamps : ['created_at', 'updated_at'];
+    if (timestamps.length === 1) {
+      return [timestamps[0], timestamps[0]];
+    } else {
+      return timestamps;
+    }
+  }
+
+  /**
+   * attach timestamp to values
+   * @param  {mixed} values values to be timestamped
+   * @param  {options} options.op operation being performed (insert/update)
+   * @return {mixed} timestamped
+   */
+  attachTimestampToValues(values, {op}) {
+    if (isArray(values)) {
+      return values.map((val) => this.attachTimestampToValues(val));
+    }
+
+    if (this.props.timestamps !== false) {
+      const timestamp = new Date();
+      const [createdAtCol, updatedAtCol] = this.timestampsCols();
+
+      if (!isDate(values[createdAtCol]) && op === 'insert') {
+        assign(values, {[createdAtCol]: timestamp});
+      }
+
+      if (!isDate(values[updatedAtCol]) && ['insert', 'update'].indexOf(op) > -1) {
+        assign(values, {[updatedAtCol]: timestamp});
+      }
+    }
+
+    return values;
+  }
+
+  /**
+   * generate a new key-val if uuid true
+   * @return {Promise} uuid
+   */
+  genKeyVal() {
+    if (!this.props.uuid) {
+      return Promise.resolve({});
+    }
+
+    const key = isArray(this.key()) ? this.key() : [this.key()];
+
+    const newKey = key.reduce((condition, part) => {
+      return assign(condition, {[part]: uuid.v4()});
+    }, {});
+
+    return Promise.resolve(newKey);
+  }
+
+  /**
+   * pick only those {key: val} where key is a table
+   * column. useful for table insertion and updation
+   * @param  {array} columns an array of column-names
+   * @param  {mixed} values array or object of values
+   * @return {mixed} array or object of values
+   */
+  pickColumnValues(columns, values, {op}) {
+    if (isArray(values)) {
+      return values.map((v) => this.pickColumnValues(columns, v));
+    }
+
+    const keys = isArray(this.key()) ? this.key() : [this.key];
+
+    return columns
+      .filter((col) => {
+        if (op === 'update' && keys.indexOf(col) > -1) {
+          return false;
+        } else {
+          return true;
+        }
+      })
+      .reduce((parsed, col) => {
+        if (col in values) {
+          return assign(parsed, {[col]: values[col]});
+        } else {
+          return parsed;
+        }
+      }, {})
+    ;
+  }
+
+  /**
+   * insert values in the table
+   * @param  {object} model model or array of models to be inserted
+   * @return {Promise} promise for when insert has completed
+   */
+  insertModel(model) {
+    const opFlags = {op: 'insert'};
+
+    return Promise.all([this.columns(), this.genKeyVal()])
+      .then(([columns, keyVal]) => {
+        model = assign({}, keyVal, this.attachTimestampToValues(
+          this.pickColumnValues(columns, model, opFlags),
+          opFlags
+        ));
+
+        if (isPostgres(this.orm)) {
+          return this.newQuery().returning('*').insert(model).then(([model]) => model);
+        } else if (isMysql(this.orm)) {
+          if (this.props.increments) {
+            return this.newQuery().insert(model).then(([id]) => ({
+              ...model,
+              id
+            }));
+          } else {
+            return this.newQuery().insert(model).then(() => model);
+          }
+        } else {
+          throw new UnsupportedDbError;
+        }
+      })
+    ;
+  }
+
+  insertAll(models=[]) {
+    return Promise.all(models.map((m) => this.insertModel(m)));
+  }
+
+  insert(values) {
+    if (isArray(values)) {
+      return this.insertAll(values);
+    } else {
+      return this.insertModel(values);
+    }
+  }
+
+  /**
+   * update the scoped data set
+   * @param  {...mixed} args data for updation, or key and data for updation
+   * @return {Promise} promise for when updation has completed
+   */
+  update(...args) {
+    if (args.length >= 2) {
+      // that means we have been provided a key, and values to update
+      // against it
+      const [keyCondition, values] = args;
+      return this.whereKey(keyCondition).rawUpdate(values, {returning: true});
+    } else if (args.length === 1) {
+      // if we reach here then we can safely say that an object has
+      // been provided to the update call
+      return this.rawUpdate(args[0], {});
+    } else {
+      return Promise.reject(new Error('Invalid update'));
+    }
+  }
+
+  /**
+   * Perform an update operation, can be used for batch updates.
+   * @param  {object}  values values to be used to perform an update
+   * @param  {Boolean} options.returning whether the results should be returned
+   * @return {Promise} promise for when update has finished
+   */
+  rawUpdate(values, {returning=false}) {
+    const opFlags = {op: 'update'};
+
+    return this.columns().then((columns) => {
+      values = this.attachTimestampToValues(
+        this.pickColumnValues(columns, values, opFlags),
+        opFlags
+      );
+
+      if (returning === true) {
+        // we return the first object when returning is true
+        // use update method uses this, useful for handpicked updates
+        // which is mostly the case with business logic
+        if (isPostgres(this.orm)) {
+          return this.query().returning('*').update(values).then(([model]) => model);
+        } else if (isMysql(this.orm)) {
+          return this.fork().first().then(model => {
+            return this.query().update(values).then(() => ({
+              ...model,
+              ...values
+            }));
+          });
+        } else {
+          throw new UnsupportedDbError;
+        }
+      } else {
+        // use this for batch updates. we don't return anything
+        // in batch updates. if you want returning batch updates,
+        // just use knex!
+        return this.query().update(values);
+      }
+    });
+  }
+
+  /**
+   * get a new hasOne relation
+   * @param  {string}  related related table name
+   * @param  {string}  foreignKey foreign-key on related table
+   * @param  {string}  key key to match with on this table
+   * @return {HasOne}  HasOne relation instance
+   */
+  hasOne(related, foreignKey, key) {
+    key = key || this.key();
+
+    return new HasOne(this, this.table(related), foreignKey, key);
+  }
+
+  /**
+   * get a new hasMany relation
+   * @param  {string}  related related table name
+   * @param  {string}  foreignKey foreign-key on related table
+   * @param  {string}  key key to match with on this table
+   * @return {HasMany} HasMany relation instance
+   */
+  hasMany(related, foreignKey, key) {
+    key = key || this.key();
+
+    return new HasMany(this, this.table(related), foreignKey, key);
+  }
+
+  /**
+   * get a new hasManyThrough relation
+   * @param  {string}  related related table name
+   * @param  {string}  through through table name
+   * @param  {string}  firstKey foreign-key on through table
+   * @param  {string}  secondKey foreign-key on related table
+   * @return {HasManyThrough} HasManyThrough relation instance
+   */
+  hasManyThrough(related, through, firstKey, secondKey) {
+    return new HasManyThrough(
+      this, this.table(related), this.table(through), firstKey, secondKey
+    );
+  }
+
+  /**
+   * get a new BelongsTo relation
+   * @param  {string} related related table name
+   * @param  {string} foreignKey foreign-key on this table
+   * @param  {string} otherKey key to match on other table
+   * @return {BelongsTo} BelongsTo relation instance
+   */
+  belongsTo(related, foreignKey, otherKey) {
+    related = this.table(related);
+    otherKey = otherKey || related.key();
+
+    return new BelongsTo(this, related, foreignKey, otherKey);
+  }
+
+  /**
+   * get a new ManyToMany relation
+   * @param  {string} related related table name
+   * @param  {string} pivot pivot table name
+   * @param  {string} foreignKey foreign-key on this table
+   * @param  {string} otherKey other-key on this table
+   * @param  {function} joiner extra join conditions
+   * @return {ManyToMany} BelongsToMany relation instance
+   */
+  manyToMany(related, pivot, foreignKey, otherKey, joiner=(() => {})) {
+    return new ManyToMany(
+      this, this.table(related), this.table(pivot), foreignKey, otherKey,
+      joiner
+    );
+  }
+
+  /**
+   * get a new MorphOne relation
+   * @param  {string} related related table name
+   * @param  {string} inverse inverse relation ship name
+   * @return {MorphOne} MorphOne relation instance
+   */
+  morphOne(related, inverse) {
+    related = this.table(related);
+
+    return new MorphOne(this, related, related[inverse]());
+  }
+
+  /**
+   * get a new MorphMany relation
+   * @param  {string} related related table name
+   * @param  {string} inverse inverse relation ship name
+   * @return {MorphMany} MorphMany relation instance
+   */
+  morphMany(related, inverse) {
+    related = this.table(related);
+
+    return new MorphMany(this, related, related[inverse]());
+  }
+
+  /**
+   * get a new MorphTo relation
+   * @param  {array} tables array of table names this relation morph's to
+   * @param  {string} typeField  type-field name
+   * @param  {string} foreignKey foreign-key name
+   * @return {MorphTo} MorphTo relation instance
+   */
+  morphTo(tables, typeField, foreignKey) {
+    tables = tables.map((t) => this.table(t));
+
+    return new MorphTo(this, tables, typeField, foreignKey);
+  }
+}
+
+function isMysql(orm) {
+  return orm.knex.context.client.config.client === 'mysql';
+}
+
+function isPostgres(orm) {
+  return ['pg', 'postgresql'].indexOf(orm.knex.context.client.config.client) > -1;
+}
+
+class UnsupportedDbError extends Error {}
+
+module.exports = Table;
+</file>
+
+<file path="src/Track.js">
+class Track {
+  constructor(scopes=[]) {
+    this.scopes = scopes;
+  }
+
+  apply(q) {
+    return this.scopes.reduce((q, scope) => scope.apply(q), q);
+  }
+
+  hasJoint(label) {
+    const i = this.scopes.map((scope) => scope.label).indexOf(label);
+    return i > -1 && this.scopes[i].isJoint;
+  }
+
+  hasScope(label) {
+    return this.scopes.map((scope) => scope.label).indexOf(label) > -1;
+  }
+
+  push(scope) {
+    if (scope.isJoint && this.hasJoint(scope.label)) {
+      return this;
+    } else {
+      this.scopes.push(scope);
+      return this;
+    }
+  }
+
+  fork() {
+    return new Track(this.scopes.slice(0));
+  }
+
+  rewind() {
+    this.scopes.pop();
+    return this;
+  }
+
+  merge(track) {
+    track.scopes.forEach((scope) => {
+      this.scopes.push(scope);
+    });
+
+    return this;
+  }
+
+  relabelLastScope(name) {
+    if (this.scopes.length === 0) {
+      return this;
+    }
+
+    this.scopes.slice(-1)[0].label = name;
+    return this;
+  }
+
+  convertLastScopeToJoint() {
+    if (this.scopes.length === 0) {
+      return this;
+    }
+
+    this.scopes.slice(-1)(0).isJoint = true;
+    return this;
+  }
+}
+
+module.exports = Track;
+</file>
+
+<file path="test/collisions/main.js">
+// this is the test for collison of uuids
+
+const {range, isFinite} = require('lodash');
+const faker = require('faker');
+
+const Tabel = require('../../src/Orm');
+
+const config = require('../config');
+
+// handle promise errors
+process.on('unhandledRejection', err => { throw err; });
+
+runTests(...process.argv.slice(2));
+
+function runTests(numTestCases, chunk) {
+  if (!isFinite(parseInt(numTestCases, 10) || !isFinite(parseInt(chunk, 10)))) {
+    console.log('Usage: `npm run test.collisions [numTestCases] [chunk]`');
+    console.log('Please provide the appropriate config too in `test/config.js`');
+    return Promise.resolve();
+  }
+
+  const {knex, table, orm} = new Tabel(config).exports;
+
+  return knex.schema.dropTableIfExists('collisions')
+    .then(() => knex.schema.createTable('collisions', (t) => {
+      t.uuid('id').primary();
+      t.text('title');
+    }))
+    .then(() => orm.defineTable({
+      name: 'collisions',
+      props: {uuid: true}
+    }))
+    .then(() => insert(table, parseInt(numTestCases, 10), parseInt(chunk, 10)))
+    .then(() => console.log(`${parseInt(numTestCases, 10)} cases tested`))
+    .then(() => knex.schema.dropTableIfExists('collisions'))
+    .then(() => orm.close())
+  ;
+}
+
+
+function insert(table, testCases, chunk, cur=0) {
+  if (cur < testCases) {
+    console.log(`${cur} to ${cur+chunk}`);
+    return Promise.all(range(chunk).map(() => table('collisions').insert({title: faker.lorem.sentence()})))
+      .then(() => insert(table, testCases, chunk, cur+chunk))
+    ;
+  } else {
+    return Promise.resolve();
+  }
+}
+</file>
+
+<file path="test/kredis/main.js">
+const assert = require('assert');
+
+const Client = require('../../src/kredis');
+const config = require('../config');
+
+const testClient = require('./testClient');
+const testHash = require('./testHash');
+const testQueue = require('./testQueue');
+
+const run = async () => {
+  const client = new Client(config.redis);
+
+  await client.clear();
+
+  await testClient(assert, client);
+  await testHash(assert, client);
+  await testQueue(assert, client);
+
+  await client.disconnect();
+};
+
+if (require.main === module) {
+  // handle promise errors
+  process.on('unhandledRejection', (err) => { throw err; });
+
+  run(...process.argv.slice(2));
+}
+</file>
+
+<file path="test/kredis/testClient.js">
+module.exports = async (assert, client) => {
+  console.log('testing client');
+
+  await (async () => {
+    console.log('testing get');
+
+    const val = await client.get('o');
+    const count = await client.get('count', 0);
+
+    assert.deepEqual(val, null);
+    assert.deepEqual(count, 0);
+  })();
+
+  await (async () => {
+    console.log('testing set with lifetime');
+
+    const o = {x: 1, y: 2};
+
+    await client.set('o', o, 500);
+    const retrievedO = await client.get('o');
+
+    assert.deepEqual(o.x, retrievedO.x, 'correct prop x');
+    assert.deepEqual(o.y, retrievedO.y, 'correct prop y');
+
+    await new Promise((resolve) => setTimeout(async () => {
+      const retrievedO = await client.get('o');
+      assert.deepEqual(retrievedO, null);
+      resolve();
+    }, 1000));
+  })();
+
+  await (async () => {
+    console.log('testing exists');
+
+    assert.deepEqual(await client.exists('foo'), false);
+
+    await client.set('foo', 'bar', 500);
+    assert.deepEqual(await client.exists('foo'), true);
+
+    await new Promise((resolve) => setTimeout(async () => {
+      assert.deepEqual(await client.exists('foo'), false);
+      resolve();
+    }, 1000));
+  })();
+
+  await (async () => {
+    console.log('testing set without lifetime, and get');
+
+    await client.set('foo', 'bar');
+    assert.deepEqual(await client.get('foo'), 'bar');
+    await client.del('foo');
+    assert.deepEqual(await client.exists('foo'), false);
+  })();
+
+  await (async () => {
+    console.log('testing clear');
+
+    await Promise.all(['foo', 'bar', 'baz'].map((str) => client.set(str, str)));
+
+    assert.deepEqual(await client.get('foo'), 'foo');
+    assert.deepEqual(await client.get('bar'), 'bar');
+    assert.deepEqual(await client.get('baz'), 'baz');
+
+    await client.clear();
+
+    assert.deepEqual(await client.exists('foo'), false);
+    assert.deepEqual(await client.exists('bar'), false);
+    assert.deepEqual(await client.exists('baz'), false);
+  })();
+
+  await (async () => {
+    console.log('testing clear with prefix');
+
+    await Promise.all(['foo.fizz', 'foo.buzz', 'baz'].map((str) => client.set(str, str)));
+
+    assert.deepEqual(await client.get('foo.fizz'), 'foo.fizz');
+    assert.deepEqual(await client.get('foo.buzz'), 'foo.buzz');
+    assert.deepEqual(await client.get('baz'), 'baz');
+
+    await client.clear('foo');
+
+    assert.deepEqual(await client.exists('foo.fizz'), false);
+    assert.deepEqual(await client.exists('foo.buzz'), false);
+    assert.deepEqual(await client.exists('baz'), true);
+
+    await client.del('baz');
+  })();
+
+  await (async () => {
+    console.log('testing nq & dq');
+
+    await client.nq('q', {x: 1});
+    await client.nq('q', [{x: 2}, {x: 3}]);
+
+    const o1 = await client.dq('q');
+    assert.deepEqual(o1.x, 1);
+
+    const o2 = await client.dq('q');
+    assert.deepEqual(o2.x, 2);
+
+    const o3 = await client.dq('q');
+    assert.deepEqual(o3.x, 3);
+
+    const o4 = await client.dq('q');
+    assert.deepEqual(o4, null);
+  })();
+};
+</file>
+
+<file path="test/kredis/testHash.js">
+const run = async (assert, client) => {
+  console.log('testing hash');
+
+  const testHash = client.hash('test');
+
+  await testHash.set('foo', 'bar');
+  await testHash.set('fizz', {x: 1});
+
+  assert.deepEqual(await testHash.get('foo'), 'bar');
+  assert.deepEqual((await testHash.get('fizz')).x, 1);
+
+  await testHash.del(['foo', 'fizz']);
+
+  await testHash.set('foo', 'bar', 500);
+
+  assert.deepEqual(await testHash.has('foo'), true);
+
+  await new Promise((resolve) => setTimeout(async () => {
+    assert.deepEqual(await testHash.has('foo'), false);
+    resolve();
+  }, 1000));
+};
+
+module.exports = run;
+</file>
+
+<file path="test/kredis/testQueue.js">
+const run = async (assert, client) => {
+  console.log('testing queue');
+
+  const q = client.queue('q');
+
+  await q.nq({x: 1}, {x: 2});
+  await q.nq([{x: 3}, {x: 4}]);
+
+  const items = await q.range();
+
+  items.forEach(({x}) => assert.ok([1, 2, 3, 4].indexOf(x) > -1));
+
+  assert.deepEqual((await q.dq()).x, 1);
+  assert.deepEqual((await q.dq()).x, 2);
+  assert.deepEqual((await q.dq()).x, 3);
+  assert.deepEqual((await q.dq()).x, 4);
+  assert.deepEqual(await q.dq(), null);
+};
+
+module.exports = run;
+</file>
+
+<file path="test/migrator/cli.js">
+const config = require('../config');
+
+const migrate = require('../../src/migrate');
+
+migrate(config);
+</file>
+
+<file path="test/migrator/custom.migration">
+function up(knex) {
+  return knex.schema.createTable('test_custom', (t) => {
+    t.uuid('id').primary();
+  });
+}
+
+function down(knex) {
+  return knex.schema.dropTable('test_custom');
+}
+
+module.exports = {up, down};
+</file>
+
+<file path="test/migrator/custom.stub">
+exports.up = (knex) => {
+
+};
+
+exports.down = (knex) => {
+
+};
+</file>
+
+<file path="test/migrator/default.migration">
+function up(knex) {
+  return knex.schema.createTable('test_default', (t) => {
+    t.uuid('id').primary();
+  });
+}
+
+function down(knex) {
+  return knex.schema.dropTable('test_default');
+}
+
+module.exports = {up, down};
+</file>
+
+<file path="test/migrator/main.js">
+const Tabel = require('../../src/Orm');
+const config = require('../config');
+
+const testWithDefaultStub = require('./testWithDefaultStub');
+const testWithCustomStub = require('./testWithCustomStub');
+
+// handle promise errors
+process.on('unhandledRejection', err => { throw err; });
+
+function run(mode) {
+  if (['custom', 'default'].indexOf(mode) === -1) {
+    console.log('Usage: `npm run test.migrate default|custom`');
+    return Promise.resolve();
+  }
+
+  const orm = new Tabel(config);
+  const {migrator} = orm.exports;
+
+  return (() => (
+    mode === 'custom' ? testWithCustomStub(orm, migrator) :
+    mode === 'default' ? testWithDefaultStub(orm, migrator) :
+    Promise.reject(new Error('invalid mode'))
+  ))().then(() => orm.close());
+}
+
+run(...process.argv.slice(2));
+</file>
+
+<file path="test/migrator/testWithCustomStub.js">
+const fs = require('fs');
+const rimraf = require('rimraf');
+const path = require('path');
+const assert = require('assert');
+
+function run(orm, migrator) {
+  return cleanup(orm)
+    .then(() => testMake(orm, migrator))
+    .then(() => cleanup(orm))
+  ;
+}
+
+function testMake(orm, migrator) {
+  console.log('testing make');
+
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+
+  return migrator.mount({devDir, distDir, args: ['make', 'Foo'], stub: path.join(__dirname, 'custom.stub')})
+    .then(() => new Promise((resolve, reject) => fs.readdir(migrationsDir, (err, files) => {
+      if (err) {
+        reject(err);
+      } else {
+        assert.ok(
+          files.filter((file) => file.indexOf('Foo.js') > -1, 'migrate make creates correct file')
+        );
+        resolve(files[0]);
+      }
+    })))
+    .then((migrationFile) => Promise.all([
+      new Promise((resolve, reject) => fs.readFile(path.join(migrationsDir, migrationFile), 'utf8', (err, text) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(text);
+        }
+      })),
+      new Promise((resolve, reject) => fs.readFile(path.join(__dirname, 'custom.stub'), 'utf8', (err, text) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(text);
+        }
+      }))
+    ]))
+    .then(([migrationFileText, stubText]) => {
+      assert.ok(migrationFileText === stubText, 'project stub is used properly');
+    })
+  ;
+}
+
+function cleanup(orm) {
+  console.log('cleaning up');
+
+  const {knex} = orm.exports;
+
+  return Promise.all([
+    knex.schema.dropTableIfExists('knex_migrations'),
+    knex.schema.dropTableIfExists('knex_migrations_lock'),
+    knex.schema.dropTableIfExists('test_custom'),
+    new Promise((resolve) => (
+      rimraf(path.join(process.cwd(), 'migrations'), () => resolve())
+    ))
+  ]);
+}
+
+module.exports = run;
+</file>
+
+<file path="test/migrator/testWithDefaultStub.js">
+const fs = require('fs');
+const path = require('path');
+const rimraf = require('rimraf');
+const assert = require('assert');
+
+function run(orm, migrator) {
+  return cleanup(orm)
+    .then(() => testMount(orm, migrator))
+    .then(() => testMake(orm, migrator))
+    .then(() => testLatest(orm, migrator))
+    .then(() => testVersion(orm, migrator))
+    .then(() => testRollback(orm, migrator))
+    .then(() => testRefresh(orm, migrator))
+    .then(() => testReset(orm, migrator))
+    .then(() => cleanup(orm))
+  ;
+}
+
+function testMount(orm, migrator) {
+  console.log('testing mount');
+
+  return migrator.mount({
+    devDir: path.join(process.cwd(), 'migrations'),
+    distDir: path.join(process.cwd(), 'migrations'),
+    args: []
+  });
+}
+
+function testMake(orm, migrator) {
+  console.log('testing make');
+
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+
+  return migrator.mount({devDir, distDir, args: ['make', 'Foo']})
+    .then(() => new Promise((resolve, reject) => fs.readdir(migrationsDir, (err, files) => {
+      if (err) {
+        reject(err);
+      } else {
+        assert.ok(
+          files.filter((file) => file.indexOf('Foo.js') > -1, 'migrate make creates correct file')
+        );
+        resolve();
+      }
+    })));
+}
+
+function testLatest(orm, migrator) {
+  console.log('testing latest');
+
+  const {knex} = orm.exports;
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+
+  return new Promise((resolve, reject) => fs.readdir(migrationsDir, (err, files) => {
+    if (err) {
+      reject(err);
+    } else {
+      resolve(path.join(migrationsDir, files[0]));
+    }
+  })).then((migrationFilePath) => {
+    return new Promise((resolve, reject) => fs.readFile(path.join(__dirname, 'default.migration'), (err, data) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve({data, migrationFilePath});
+      }
+    }));
+  }).then(({data, migrationFilePath}) => {
+    return new Promise((resolve, reject) => fs.writeFile(migrationFilePath, data, (err) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    }));
+  }).then(() => migrator.mount({devDir, distDir, args: ['latest']}))
+    .then(() => knex.schema.hasTable('test_default'))
+    .then((result) => {
+      assert.ok(result, 'migrate latest works');
+    })
+  ;
+}
+
+function testVersion(orm, migrator) {
+  console.log('testing version');
+
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+
+  return migrator.mount({devDir, distDir, args: ['version']});
+}
+
+function testRollback(orm, migrator) {
+  console.log('testing rollback');
+
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+  const {knex} = orm.exports;
+
+  return migrator.mount({devDir, distDir, args: ['rollback']})
+    .then(() => knex.schema.hasTable('test_default'))
+    .then((result) => {
+      assert.ok(!result, 'migrate rollback works');
+    })
+  ;
+}
+
+function testRefresh(orm, migrator) {
+  console.log('testing refresh');
+
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+  const {knex} = orm.exports;
+
+  return migrator.mount({devDir, distDir, args: ['latest']})
+    .then(() => migrator.mount({devDir, distDir, args: ['refresh']}))
+    .then(() => knex.schema.hasTable('test_default'))
+    .then((result) => {
+      assert.ok(result, 'migrate reset works');
+    })
+  ;
+}
+
+function testReset(orm, migrator) {
+  console.log('testing reset');
+
+  const migrationsDir = path.join(process.cwd(), 'migrations');
+  const [devDir, distDir] = [migrationsDir, migrationsDir];
+  const {knex} = orm.exports;
+
+  return migrator.mount({devDir, distDir, args: ['latest']})
+    .then(() => migrator.mount({devDir, distDir, args: ['reset']}))
+    .then(() => knex.schema.hasTable('test_default'))
+    .then((result) => {
+      assert.ok(!result, 'migrate reset works');
+    })
+  ;
+}
+
+function cleanup(orm) {
+  console.log('cleaning up');
+
+  const {knex} = orm.exports;
+
+  return Promise.all([
+    knex.schema.dropTableIfExists('knex_migrations'),
+    knex.schema.dropTableIfExists('knex_migrations_lock'),
+    knex.schema.dropTableIfExists('test_default'),
+    new Promise((resolve) => (
+      rimraf(path.join(process.cwd(), 'migrations'), () => resolve())
+    ))
+  ]);
+}
+
+module.exports = run;
+</file>
+
+<file path="test/orm/main.js">
+/**
+ * The process we are gonna follow to "test" the orm layer of the system
+ * is to basically construct a schema (using knex, which is a tested library)
+ * which can stand against all features offered by this orm.
+ *
+ * The first test we run, we define our tables, so now they are available in all
+ * subsequent tests.
+ *
+ * The second test that we run is our test for insertion, using which we populate our tables.
+ * We check if tables got populated via knex. And knex is what we use to match our results
+ * for all subsequent tests.
+ */
+
+const assert = require('assert');
+
+const Tabel = require('../../src/Orm');
+
+const config = require('../config');
+
+const testTableDefinitions = require('./testTableDefinitions');
+const testInsert = require('./testInsert');
+const testQueryBuilding = require('./testQueryBuilding');
+const testUpdate = require('./testUpdate');
+const testDelete = require('./testDelete');
+const testEagerLoads = require('./testEagerLoads');
+const testScopesAndJoints = require('./testScopesAndJoints');
+const testRelationJoints = require('./testRelationJoints');
+const testReduce = require('./testReduce');
+const testMap = require('./testMap');
+const testShape = require('./testShape');
+const testCache = require('./testCache');
+const testAutoIncrementIdTables = require('./testAutoIncrementIdTables');
+
+// handle promise errors
+process.on('unhandledRejection', err => { throw err; });
+
+runTests(...process.argv.slice(2));
+
+function runTests() {
+  return (() => {
+    const orm = new Tabel(config);
+
+    return teardownTables(orm).then(() => setupTables(orm))
+      .then(() => [
+        testTableDefinitions,
+        testInsert,
+        testQueryBuilding,
+        testUpdate,
+        testDelete,
+        testEagerLoads,
+        testScopesAndJoints,
+        testRelationJoints,
+        testReduce,
+        testMap,
+        testShape,
+        testCache,
+      ].reduce((chain, test) => chain.then(() => test(assert, orm)), Promise.resolve()))
+      .then(() => teardownTables(orm))
+      .then(() => orm.close())
+    ;
+  })().then(() => {
+    const orm = new Tabel(config);
+    return teardownAutoIncrementingTables(orm)
+      .then(() => setupAutoIncrementingTables(orm))
+      .then(() => testAutoIncrementIdTables(assert, orm))
+      .then(() => teardownAutoIncrementingTables(orm))
+      .then(() => orm.close())
+    ;
+  })
+}
+
+function setupTables({knex}) {
+  return Promise.all([
+    knex.schema.createTable('users', (t) => {
+      t.uuid('id').primary();
+      t.string('username');
+      t.string('password');
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('roles', (t) => {
+      t.uuid('id').primary();
+      t.string('name').unique();
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('user_role', (t) => {
+      t.uuid('user_id');
+      t.uuid('role_id');
+      t.timestamps();
+
+      t.primary(['user_id', 'role_id']);
+    }),
+
+    knex.schema.createTable('posts', (t) => {
+      t.uuid('id').primary();
+      t.uuid('user_id');
+      t.string('title');
+      t.text('body');
+      t.timestamp('published_on').nullable().defaultTo(null);
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('comments', (t) => {
+      t.uuid('id').primary();
+      t.uuid('user_id');
+      t.uuid('post_id');
+      t.string('text', 500);
+      t.boolean('is_flagged').defaultTo(false);
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('photos', (t) => {
+      t.uuid('id').primary();
+      t.string('doc_type');
+      t.uuid('doc_id');
+      t.string('url');
+      t.timestamps();
+
+      t.index(['doc_type', 'doc_id']);
+    }),
+
+    knex.schema.createTable('photo_details', (t) => {
+      t.uuid('photo_id').primary();
+      t.string('title');
+      t.string('about', 1000);
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('tags', (t) => {
+      t.uuid('id').primary();
+      t.string('name').unique();
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('tagable_tag', (t) => {
+      t.string('tagable_type');
+      t.uuid('tagable_id');
+      t.uuid('tag_id');
+      t.timestamps();
+
+      t.primary(['tagable_type', 'tagable_id', 'tag_id']);
+    })
+  ]);
+}
+
+function teardownTables({knex}) {
+  return Promise.all([
+    'users', 'roles', 'user_role', 'posts', 'comments', 'photos',
+    'photo_details', 'tags', 'tagable_tag'
+  ].map((t) => knex.schema.dropTableIfExists(t)));
+}
+
+function setupAutoIncrementingTables({knex}) {
+  return Promise.all([
+    knex.schema.createTable('products', (t) => {
+      t.increments('id');
+      t.integer('category_id').unsigned();
+      t.string('name');
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('categories', (t) => {
+      t.increments('id');
+      t.string('name');
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('sellers', (t) => {
+      t.increments('id');
+      t.string('name');
+      t.timestamps();
+    }),
+
+    knex.schema.createTable('product_seller', (t) => {
+      t.integer('product_id').unsigned();
+      t.integer('seller_id').unsigned();
+
+      t.primary(['product_id', 'seller_id']);
+    })
+  ]);
+}
+
+function teardownAutoIncrementingTables({knex}) {
+  return Promise.all(['products', 'categories', 'sellers', 'product_seller'].map(t => knex.schema.dropTableIfExists(t)));
+}
+</file>
+
+<file path="test/orm/testAutoIncrementIdTables.js">
+const {isArray} = require('lodash');
+
+module.exports = async (assert, orm) => {
+  const {ok, deepEqual} = assert;
+  const {table} = orm.exports;
+
+  orm.defineTable({
+    name: 'products',
+
+    props: {
+      increments: true,
+      timestamps: true
+    },
+
+    relations: {
+      category() {
+        return this.belongsTo('categories', 'category_id');
+      },
+
+      sellers() {
+        return this.manyToMany('sellers', 'product_seller', 'product_id', 'seller_id');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'categories',
+
+    props: {
+      increments: true,
+      timestamps: true
+    },
+
+    relations: {
+      products() {
+        return this.hasMany('products', 'category_id');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'sellers',
+
+    props: {
+      increments: true,
+      timestamps: true
+    },
+
+    relations: {
+      products() {
+        return this.manyToMany('products', 'product_seller', 'seller_id', 'product_id');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'product_seller'
+  });
+
+  console.log('testing insert in autoincrement table');
+
+  const c1 = await table('categories').insert({name: 'c foo'});
+  const c2 = await table('categories').insert({name: 'c bar'});
+
+  deepEqual(c1.id, 1, 'auto insert id 1');
+  deepEqual(c2.id, 2, 'auto insert id 2');
+
+  const [p1, p2, p3] = await table('products').insert([
+    {name: 'p foo', category_id: c1.id},
+    {name: 'p bar', category_id: c1.id},
+    {name: 'p baz', category_id: c2.id}
+  ]);
+
+  console.log('testing hasMany eagerloads with autoincrement');
+  const c1WithProducts = await table('categories').eagerLoad('products').find(c1.id)
+  ok(isArray(c1WithProducts.products), 'category.products eagerload works fine');
+
+  const [s1, s2] = await table('sellers').insert([
+    {name: 's foo'},
+    {name: 's bar'}
+  ]);
+
+  await table('product_seller').insert([
+    {product_id: p1.id, seller_id: s1.id},
+    {product_id: p2.id, seller_id: s1.id},
+    {product_id: p2.id, seller_id: s2.id},
+    {product_id: p3.id, seller_id: s2.id}
+  ]);
+
+  console.log('testing multiple col whereIn');
+
+  const pivots = await table('product_seller')
+    .whereIn(['product_id', 'seller_id'], [
+      {product_id: p1.id, seller_id: s1.id},
+      {product_id: p2.id, seller_id: s2.id}
+    ])
+    .all()
+  ;
+
+  ok(isArray(pivots), 'pivots fetched');
+  deepEqual(pivots.length, 2, 'correct no. of pivots fetched');
+};
+</file>
+
+<file path="test/orm/testCache.js">
+module.exports = async (assert, orm) => {
+  console.log('testing cache story');
+
+  const {table} = orm.exports;
+
+  const commentsTable = table('comments').eagerLoad('post').where('is_flagged', false);
+
+  const comments = await commentsTable.remember(2000).all();
+
+  await table('comments').delete(comments[0].id);
+
+  const cachedComments = await commentsTable.all();
+
+  await commentsTable.forget();
+  const actualComments = await commentsTable.all();
+
+  assert.ok(comments.length === cachedComments.length);
+  assert.ok(comments.length === actualComments.length+1);
+
+  await table('comments').insert(comments[0]);
+};
+</file>
+
+<file path="test/orm/testDelete.js">
+function testDelete(assert, orm) {
+  const {table} = orm.exports;
+  console.log('testing delete');
+
+  return table('photos').all().then((allPhotos) => {
+    return table('photos').del(allPhotos[0].id)
+      .then(() => table('photos').find(allPhotos[0].id))
+      .then((existing) => assert.ok(!existing, 'del(key) works'))
+      .then(() => table('photos').insert(allPhotos[0]))
+    ;
+  }).then(() => table('photos').all()).then((allPhotos) => {
+    return table('photos').whereKey(allPhotos[0].id).del()
+      .then(() => table('photos').find(allPhotos[0].id))
+      .then((existing) => assert.ok(!existing, '.where(...).del() works'))
+      .then(() => table('photos').insert(allPhotos[0]))
+    ;
+  }).then(() => table('photos').all().then((allPhotos) => {
+    return table('photos').del('id', allPhotos[0].id)
+      .then(() => table('photos').find(allPhotos[0].id))
+      .then((existing) => assert.ok(!existing, '.where(...).del() works'))
+      .then(() => table('photos').insert(allPhotos[0]))
+    ;
+  }));
+}
+
+module.exports = testDelete;
+</file>
+
+<file path="test/orm/testEagerLoads.js">
+const {assign, isArray} = require('lodash');
+
+function testEagerLoads(assert, orm) {
+  const {table} = orm.exports;
+
+  return Promise.all(Array.from(orm.tables.keys()).map((tableName) => (
+    table(tableName).all().then((models) => ({tableName, models}))
+  ))).then((results) => results.reduce((all, {tableName, models}) => (
+    assign(all, {[tableName]: models})
+  ), {})).then((all) => {
+    return (() => {
+      console.log('testing belongsTo, hasMany, morphMany eagerload');
+
+      return table('posts').eagerLoad('author', 'comments', 'photos').all()
+        .then((posts) => posts.forEach((post) => {
+          assert.deepEqual(post.user_id, post.author.id, 'related author loaded');
+          assert.ok(all.users.map(({id}) => id).indexOf(post.author.id) > -1, 'valid author loaded');
+
+          post.comments.forEach((comment) => {
+            assert.deepEqual(comment.post_id, post.id, 'related comment loaded');
+            assert.ok(all.comments.map(({id}) => id).indexOf(comment.id) > -1, 'valid comment loaded');
+          });
+
+          post.photos.forEach((photo) => {
+            assert.ok(
+              photo.doc_type === 'posts' && photo.doc_id === post.id,
+              'related photo loaded'
+            );
+            assert.ok(all.photos.map(({id}) => id).indexOf(photo.id) > -1, 'valid photo loaded');
+          });
+        }))
+      ;
+    })().then(() => {
+      console.log('testing hasManyThrough, manyToMany, morphOne eagerload');
+
+      return table('users').eagerLoad('receivedComments', 'roles', 'profilePhoto').all().then((users) => {
+        users.forEach((user) => {
+          user.receivedComments.forEach((comment) => {
+            assert.ok(
+              comment.through.user_id === user.id && comment.through.id === comment.post_id,
+              'related comment loaded'
+            );
+            assert.ok(all.comments.map(({id}) => id).indexOf(comment.id) > -1, 'valid comment loaded');
+          });
+
+          user.roles.forEach((role) => {
+            assert.ok(
+              role.pivot.user_id === user.id && role.pivot.role_id === role.id,
+              'related roles loaded'
+            );
+            assert.ok(all.roles.map(({id}) => id).indexOf(role.id) > -1, 'valid role loaded');
+          });
+
+          assert.ok(
+            user.profilePhoto.doc_type === 'users' && user.profilePhoto.doc_id === user.id,
+            'related photo loaded'
+          );
+          assert.ok(all.photos.map(({id}) => id).indexOf(user.profilePhoto.id) > -1, 'valid photo loaded');
+        });
+      });
+    }).then(() => {
+      console.log('testing morphTo, hasOne eagerload');
+
+      return table('photos').eagerLoad('doc', 'detail').all().then((photos) => photos.forEach((photo) => {
+        assert.ok(
+          photo.doc_id === photo.doc.id,
+          'related doc loaded'
+        );
+
+        assert.ok(
+          all[photo.doc_type].map(({id}) => id).indexOf(photo.doc.id) > -1,
+          'valid doc loaded'
+        );
+
+        assert.ok(
+          photo.id === photo.detail.photo_id,
+          'related photo_detail loaded'
+        );
+        assert.ok(
+          all.photo_details.map(({photo_id}) => photo_id).indexOf(photo.detail.photo_id) > -1,
+          'valid photo_detail loaded'
+        );
+      }));
+    }).then(() => {
+      console.log('testing one level eagerLoads with constraints');
+    }).then(() => {
+      console.log('testing hasMany');
+
+      return table('posts').whereKey(all.posts.slice(0, 2).map(({id}) => id)).update({published_on: new Date()})
+        .then(() => table('users').eagerLoad({posts(t) { t.whereNotNull('published_on'); }}).all())
+        .then((users) => users.forEach((user) => {
+          user.posts.forEach((post) => {
+            assert.ok(
+              post.published_on instanceof Date,
+              'valid post eagerLoaded'
+            );
+          });
+        }))
+        .then(() => table('posts').whereKey(all.posts.slice(0, 2).map(({id}) => id)).update({published_on: null}))
+      ;
+    }).then(() => {
+      console.log('testing belongsTo');
+
+      return table('posts').eagerLoad({author: (t) => t.where('id', 'in', all.users.slice(0, 2).map(({id}) => id))}).all()
+        .then((posts) => posts.forEach((post) => {
+          assert.ok(
+            post.author === null ||
+            all.users.slice(0, 2).map(({id}) => id).indexOf(post.author.id) > -1
+          );
+        }))
+      ;
+    }).then(() => {
+      console.log('testing hasOne');
+
+      return table('photos').eagerLoad(
+        {detail: (t) => t.where('photo_id', 'in', all.photo_details.slice(0, 2).map(({photo_id}) => photo_id))}
+      ).all().then((photos) => photos.forEach((photo) => {
+        assert.ok(
+          photo.detail === null ||
+          all.photo_details.slice(0, 2).map(({photo_id}) => photo_id).indexOf(photo.detail.photo_id) > -1
+        );
+      }));
+    }).then(() => {
+      console.log('testing hasManyThrough');
+
+      return table('posts').whereKey(all.posts.slice(0, 2).map(({id}) => id)).update({published_on: new Date()})
+        .then(() => table('users').eagerLoad({receivedComments: (t) => t.whereNotNull('posts.published_on')}).all())
+        .then((users) => users.forEach((user) => {
+          assert.ok(isArray(user.receivedComments), 'receivedComments should be an array');
+          user.receivedComments.forEach((comment) => {
+            assert.ok(all.posts.map(({id}) => id).indexOf(comment.through.id) > -1);
+          });
+        }))
+        .then(() => table('posts').whereKey(all.posts.slice(0, 2).map(({id}) => id)).update({published_on: null}))
+      ;
+    }).then(() => {
+      console.log('testing manyToMany');
+
+      return table('users').eagerLoad({roles: (t) => t.where('id', 'in', all.roles.slice(0, 2).map(({id}) => id))}).all()
+        .then((users) => users.forEach((user) => {
+          assert.ok(isArray(user.roles), 'roles are an array');
+          user.roles.forEach((role) => {
+            assert.ok(all.roles.slice(0, 2).map(({id}) => id).indexOf(role.id) > -1);
+          });
+        }))
+      ;
+    }).then(() => {
+      console.log('testing morphMany');
+
+      return table('posts').eagerLoad(
+        {photos: (t) => t.where('id', 'in', all.photos.filter(({doc_type}) => doc_type === 'posts').slice(0, 2).map(({id}) => id))}
+      ).all().then((posts) => posts.forEach((post) => {
+        assert.ok(isArray(post.photos), 'photos are an array');
+        post.photos.forEach((photo) => {
+          assert.ok(
+            all.photos.filter(({doc_type}) => doc_type === 'posts')
+              .slice(0, 2).map(({id}) => id).indexOf(photo.id) > -1
+          );
+        });
+      }));
+    }).then(() => {
+      console.log('testing morphOne');
+
+      return table('users').eagerLoad(
+        {profilePhoto: (t) => t.where('id', 'in', all.photos.filter(({doc_type}) => doc_type === 'users').slice(0, 2).map(({id}) => id))}
+      ).all().then((users) => users.forEach((user) => {
+        assert.ok(
+          user.profilePhoto === null ||
+          all.photos.filter(({doc_type}) => doc_type === 'users')
+            .slice(0, 2).map(({id}) => id).indexOf(user.profilePhoto.id) > -1
+        );
+      }));
+    }).then(() => {
+      console.log('testing nested eagerLoads');
+    }).then(() => {
+      return table('users').eagerLoad('posts.comments.user', 'profilePhoto').all()
+        .then((users) => users.forEach((user) => {
+          assert.ok(user.profilePhoto, 'correct profile photo loaded');
+          user.posts.forEach((post) => {
+            assert.ok(post, 'correct post loaded');
+            post.comments.forEach((comment) => {
+              assert.ok(comment, 'correct comment loaded');
+              assert.ok(comment.user, 'correct comment-user loaded');
+            });
+          });
+        }))
+      ;
+    }).then(() => {
+      return table('posts').eagerLoad(
+        {'comments.user': (t) => t.where('id', 'in', all.users.slice(0, 2).map(({id}) => id))},
+        'photos'
+      ).all().then((posts) => posts.forEach((post) => {
+        post.comments.forEach((comment) => {
+          assert.ok(comment);
+          assert.ok(
+            comment.user === null ||
+            all.users.slice(0, 2).map(({id}) => id).indexOf(comment.user.id) > -1
+          );
+        });
+      }));
+    });
+  }).then(() => console.log('we will be lazy and not test constrained nested eagerLoads anymore'));
+}
+
+module.exports = testEagerLoads;
+</file>
+
+<file path="test/orm/testInsert.js">
+const {isString, range} = require('lodash');
+const faker = require('faker');
+
+function testInsert(assert, orm) {
+  const {knex, table} = orm.exports;
+
+  return (() => {
+    console.log('testing insert one');
+    return Promise.resolve();
+  })().then(() => {
+    return table('users').insert({
+      username: faker.internet.userName(),
+      password: table('users').hashPassword(faker.internet.password())
+    }).then((user) => knex('users').where('id', user.id).first().then((knexUser) => ({user, knexUser})))
+      .then(({user, knexUser}) => {
+        assert.ok(user.hasOwnProperty('id'), 'insertion appends id automatically in tables with uuid true');
+        assert.deepEqual(knexUser.id, user.id, 'the inserted record exists in db');
+        assert.deepEqual(knexUser.username, user.username, 'with same fields');
+        assert.deepEqual(knexUser.password, user.password, '...checking another field');
+        assert.ok(user.created_at instanceof Date, 'timestamps work for created_at');
+        assert.ok(user.updated_at instanceof Date, 'timestamps work for updated_at');
+        assert.ok(isString(user.id));
+      })
+    ;
+  }).then(() => {
+    console.log('testing insert many');
+    return Promise.resolve();
+  }).then(() => {
+    return knex('users').first()
+      .then((user) => table('posts').insert(range(4).map(() => ({
+        user_id: user.id,
+        title: faker.lorem.sentence(),
+        body: faker.lorem.paragraphs(3)
+      }))))
+      .then((posts) => Promise.all(posts.map((post) => {
+        return knex('posts').where('id', post.id).first().then((knexPost) => ({post, knexPost}))
+          .then(({post, knexPost}) => {
+            assert.ok('id' in post, 'insertion appends id automatically in tables with uuid true');
+            assert.deepEqual(knexPost.id, post.id, 'the inserted record exists in db');
+            assert.deepEqual(knexPost.title, post.title, 'with same fields');
+            assert.deepEqual(knexPost.body, post.body, '...checking another field');
+            assert.ok(post.created_at instanceof Date, 'timestamps work for created_at');
+            assert.ok(post.updated_at instanceof Date, 'timestamps work for updated_at');
+            assert.ok(isString(post.id));
+          })
+        ;
+      }), Promise.resolve({})))
+    ;
+  }).then(() => {
+    console.log('');
+    console.log('now we are just going to insert things in order to fill up the db');
+    console.log('and hope that shit works');
+    console.log('if it doesn\'t, then we follow the stacktrace and fix broken shit');
+    console.log('');
+  }).then(() => {
+    return table('roles').insert(range(3).map(() => ({
+      name: faker.name.jobTitle()
+    }))).then((roles) => knex('users').first().then((user) => ({user, roles}))).then(({user, roles}) => {
+      return table('user_role').insert(roles.map((role) => ({
+        role_id: role.id, user_id: user.id
+      }))).then((userRolePivots) => ({user, roles, userRolePivots}));
+    }).then(({user, roles, userRolePivots}) => {
+      userRolePivots.forEach((pivot) => {
+        assert.deepEqual(pivot.user_id, user.id, 'pivot has proper user_id');
+        assert.ok(roles.map(({id}) => id).indexOf(pivot.role_id) > -1, 'pivot has proper role_id');
+        assert.ok(pivot.created_at instanceof Date, 'pivot timestamps work for created_at');
+        assert.ok(pivot.updated_at instanceof Date, 'pivot timestamps work for updated_at');
+      });
+    }).then(() => Promise.all([knex('users').first(), knex('posts').select('*')])).then(([user, posts]) => {
+      return Promise.all(posts.map((post) => {
+        return table('comments').insert(range(3).map(() => ({
+          user_id: user.id,
+          post_id: post.id,
+          text: faker.lorem.paragraphs(1),
+          is_flagged: false
+        })));
+      }));
+    }).then(() => Promise.all([knex('users').first(), knex('posts').select('*')])).then(([user, posts]) => {
+      return table('photos').insert({
+        doc_type: 'users',
+        doc_id: user.id,
+        url: faker.image.imageUrl()
+      }).then((photo) => table('photo_details').insert({
+        photo_id: photo.id,
+        title: faker.name.title(),
+        about: faker.lorem.paragraphs(1)
+      })).then(() => Promise.all(posts.map((post) => {
+        return table('photos').insert(range(2).map(() => ({
+          doc_type: 'posts',
+          doc_id: post.id,
+          url: faker.image.imageUrl()
+        }))).then((photos) => table('photo_details').insert(
+          photos.map((photo) => ({
+            photo_id: photo.id,
+            title: faker.name.title(),
+            about: faker.lorem.paragraphs(1)
+          })
+        )));
+      })));
+    }).then(() => {
+      return table('tags').insert(range(4).map(() => ({
+        name: faker.name.title()
+      }))).then((tags) => {
+        return Promise.all([
+          knex('posts').select('*'),
+          knex('photos').select('*')
+        ]).then(([posts, photos]) => ({tags, posts, photos}));
+      }).then(({tags, posts, photos}) => {
+        return Promise.all(tags.slice(2).map((tag) => {
+          return table('tagable_tag').insert(posts.map((post) => ({
+            tagable_type: 'posts',
+            tagable_id: post.id,
+            tag_id: tag.id
+          })));
+        })).then(() => Promise.all(tags.slice(0, 2).map((tag) => {
+          return table('tagable_tag').insert(photos.map((photo) => ({
+            tagable_type: 'photos',
+            tagable_id: photo.id,
+            tag_id: tag.id
+          })));
+        })));
+      });
+    });
+  });
+}
+
+module.exports = testInsert;
+</file>
+
+<file path="test/orm/testManyToManyHelpers.js">
+function testManyToManyHelpers(test, orm) {
+  return Promise.resolve();
+}
+
+module.exports = testManyToManyHelpers;
+</file>
+
+<file path="test/orm/testMap.js">
+const {isString} = require('lodash');
+
+function testMap(assert, orm) {
+  console.log('testing map');
+
+  const {table} = orm.exports;
+
+  return table('posts').map((p) => p.title).all().then((titles) => {
+    console.log(titles);
+    assert.ok(titles.reduce((areValid, t) => areValid && isString(t), true));
+  });
+}
+
+module.exports = testMap;
+</file>
+
+<file path="test/orm/testQueryBuilding.js">
+/**
+ * the strategy we follow is fetch results from a query using Tabel,
+ * and then fetch results using knex, and compare these results
+ */
+
+const {range} = require('lodash');
+
+function testQueryBuilding(assert, orm) {
+  const knex = orm.knex;
+  const {table, raw} = orm.exports;
+  console.log('testing query-building');
+
+  return Promise.all([
+    knex('users').select('*'),
+    knex('photos').select('*'),
+    knex('posts').select('*'),
+    knex('tagable_tag').select('*'),
+    knex('user_role').select('*')
+  ]).then(([
+    allUsers, allPhotos, allPosts,
+    allTagableTagPivots, allUserRolePivots
+  ]) => {
+    return (() => {
+      console.log('testing all');
+      return Promise.resolve();
+    })().then(() => table('users').all()).then((users) => {
+      assert.deepEqual(users.length, allUsers.length, 'same number of users fetched');
+
+      range(users.length).forEach((i) => {
+        ['id', 'username', 'password'].forEach((field) => {
+          assert.deepEqual(users[i][field], allUsers[i][field], 'same users fetched');
+        });
+      });
+    }).then(() => {
+      console.log('testing first');
+      return Promise.resolve();
+    }).then(() => table('users').first()).then((user) => {
+      assert.ok(allUsers.map(({id}) => id).indexOf(user.id) > -1, 'same users fetched');
+    }).then(() => {
+      console.log('testing find');
+      return Promise.resolve();
+    }).then(() => table('users').find(allUsers[0].id)).then((user) => {
+      assert.ok(allUsers.map(({id}) => id).indexOf(user.id) > -1, 'same users fetched');
+    }).then(() => {
+      console.log('testing batchReduce');
+      return Promise.resolve();
+    }).then(() => table('comments').batchReduce(3, (ids, comments) => {
+      assert.ok(comments.length <= 3, 'proper number of comments per batch');
+      return ids.concat(comments.map(({id}) => id));
+    }, [])).then((commentIds) => {
+      return knex('comments').select('id').then((rows) => rows.map(({id}) => id))
+        .then((knexCommentIds) => ({knexCommentIds, commentIds}))
+      ;
+    }).then(({knexCommentIds, commentIds}) => {
+      commentIds.forEach((commentId) => {
+        assert.ok(knexCommentIds.indexOf(commentId) > -1);
+      });
+    }).then(() => {
+      console.log('testing whereFalse');
+      return Promise.resolve();
+    }).then(() => table('users').whereFalse().all()).then((users) => {
+      assert.deepEqual(users.length, 0);
+    }).then(() => {
+      console.log('testing whereKey');
+      return Promise.resolve();
+    }).then(() => table('photos').whereKey(allPhotos[0].id).first()).then((photo) => {
+      assert.deepEqual(photo.id, allPhotos[0].id, 'correct photo fetched');
+    }).then(() => table('tagable_tag').whereKey(allTagableTagPivots[0]).first()).then((tagableTagPivot) => {
+      assert.deepEqual(
+        tagableTagPivot.tagable_id, allTagableTagPivots[0].tagable_id, 'tagable_id matches'
+      );
+      assert.deepEqual(
+        tagableTagPivot.tagable_type, allTagableTagPivots[0].tagable_type,
+        'tagable_type matches'
+      );
+      assert.deepEqual(
+        tagableTagPivot.tag_id, allTagableTagPivots[0].tag_id, 'tag_id matches'
+      );
+    }).then(() => table('posts').whereKey(allPosts.slice(1, 2).map(({id}) => id)).all()).then((posts) => {
+      assert.deepEqual(posts.length, 1, 'correct number of posts fetched');
+      allPosts.slice(1, 2).forEach((post) => {
+        assert.ok(posts.map(({id}) => id).indexOf(post.id) > -1, 'correct posts fetched');
+      });
+    }).then(() => table('user_role').whereKey(allUserRolePivots.slice(0, 2)).all()).then((userRolePivots) => {
+      allUserRolePivots.slice(0, 2).forEach((pivot) => {
+        assert.ok(
+          userRolePivots.filter((p) => (p.user_id === pivot.user_id && p.role_id === pivot.role_id))
+            .length > 0,
+          'correct pivots fetched'
+        );
+      });
+    }).then(() => {
+      console.log('test orWhereKey');
+      return Promise.resolve();
+    }).then(() => table('photos').whereKey(allPhotos[0].id).orWhereKey(allPhotos[1].id).all()).then((photos) => {
+      assert.deepEqual(photos.length, 2, 'correct number of photos fetched');
+      allPhotos.slice(0, 2).forEach((photo) => {
+        assert.ok(photos.map(({id}) => id).indexOf(photo.id) > -1, 'correct photos fetched');
+      });
+    }).then(() => table('posts').whereKey(allPosts[0].id).orWhereKey(allPosts.slice(1, 3).map(({id}) => id)).all()).then((posts) => {
+      assert.deepEqual(posts.length, 3, 'correct number of posts fetched');
+      allPosts.slice(1, 3).forEach((post) => {
+        assert.ok(posts.map(({id}) => id).indexOf(post.id) > -1, 'correct posts fetched');
+      });
+    }).then(() => table('user_role').whereKey(allUserRolePivots[0]).orWhereKey(allUserRolePivots.slice(1, 3)).all()).then((userRolePivots) => {
+      allUserRolePivots.slice(0, 3).forEach((pivot) => {
+        assert.ok(
+          userRolePivots.filter((p) => (p.user_id === pivot.user_id && p.role_id === pivot.role_id))
+            .length > 0,
+          'correct pivots fetched'
+        );
+      });
+    }).then(() => {
+      console.log(
+        'test where, whereNot, whereIn, whereNotIn, whereBetween, whereNotBetween, whereNull, whereNotNull'
+      );
+      console.log('to test these, we just compare the sql queries');
+
+      const now = new Date();
+      const yesterday = (() => {
+        const d = new Date();
+        d.setUTCSeconds(d.getUTCSeconds() - 86400);
+        return d;
+      })();
+
+      assert.deepEqual(
+        table('photos').where('id', allPhotos[0].id).query().toString(),
+        knex('photos').select('photos.*').where('photos.id', allPhotos[0].id).toString(),
+        'where handles 2 args properly'
+      );
+
+      assert.deepEqual(
+        table('photos').whereNot('id', allPhotos[0].id).query().toString(),
+        knex('photos').select('photos.*').whereNot('photos.id', allPhotos[0].id).toString(),
+        'where handles 2 args properly'
+      );
+
+      assert.deepEqual(
+        table('photos').where('created_at', '<', now).query().toString(),
+        knex('photos').select('photos.*').where('photos.created_at', '<', now).toString(),
+        'where handles (field, op, val) args properly'
+      );
+
+      assert.deepEqual(
+        table('photos').where('id', 'in', allPhotos.map(({id}) => id)).query().toString(),
+        knex('photos').select('photos.*').where('photos.id', 'in', allPhotos.map(({id}) => id)).toString(),
+        'where handles `in` operator properly'
+      );
+
+      assert.deepEqual(
+        table('photos').where(['doc_type', 'doc_id'], 'in', [{doc_type: 'users', doc_id: allUsers[0].id}])
+          .query().toString(),
+        knex('photos').select('photos.*').whereRaw(
+          `(${['photos.doc_type', 'photos.doc_id']}) in ((?,?))`,
+          ['users', allUsers[0].id]
+        ).toString(),
+        'where handles `in` for multiple columns well'
+      );
+
+      assert.deepEqual(
+        table('photos').where('id', 'not in', allPhotos.map(({id}) => id)).query().toString(),
+        knex('photos').select('photos.*').where('photos.id', 'not in', allPhotos.map(({id}) => id)).toString(),
+        'where handles `not in` operator properly'
+      );
+
+      assert.deepEqual(
+        table('photos').where(['doc_type', 'doc_id'], 'not in', [{doc_type: 'users', doc_id: allUsers[0].id}])
+          .query().toString(),
+        knex('photos').select('photos.*').whereRaw(
+          `(${['photos.doc_type', 'photos.doc_id']}) not in ((?,?))`,
+          ['users', allUsers[0].id]
+        ).toString(),
+        'where handles `not in` for multiple columns well'
+      );
+
+      assert.deepEqual(
+        table('photos').where('created_at', 'between', [yesterday, now]).query().toString(),
+        knex('photos').select('photos.*').where('photos.created_at', 'between', [yesterday, now]).toString(),
+        'where handles `between` operator properly'
+      );
+
+      assert.deepEqual(
+        table('photos').where('created_at', 'not between', [yesterday, now]).query().toString(),
+        knex('photos').select('photos.*').where('photos.created_at', 'not between', [yesterday, now]).toString(),
+        'where handles `not between` operator properly'
+      );
+    }).then(() => {
+      console.log('test offset, limit, orderBy, orderByRaw, groupBy, groupByRaw, havingRaw');
+
+      assert.deepEqual(
+        table('photos').offset(2).query().toString(),
+        knex('photos').select('photos.*').offset(2).toString(),
+        'offset works'
+      );
+
+      assert.deepEqual(
+        table('photos').offset(2).limit(1).query().toString(),
+        knex('photos').select('photos.*').offset(2).limit(1).toString(),
+        'limit works'
+      );
+
+      assert.deepEqual(
+        table('photos').orderBy('created_at').query().toString(),
+        knex('photos').select('photos.*').orderBy('photos.created_at').toString(),
+        'orderBy works'
+      );
+
+      assert.deepEqual(
+        table('photos').groupBy('doc_type').query().toString(),
+        knex('photos').select('photos.*').groupBy('photos.doc_type').toString(),
+        'groupBy works'
+      );
+
+      assert.deepEqual(
+        table('photos').orderByRaw('?', ['created_at']).query().toString(),
+        knex('photos').select('photos.*').orderByRaw('?', ['created_at']).toString(),
+        'orderByRaw works'
+      );
+
+      assert.deepEqual(
+        table('photos').groupByRaw('?', ['doc_type']).query().toString(),
+        knex('photos').select('photos.*').groupByRaw('?', ['doc_type']).toString(),
+        'groupByRaw works'
+      );
+
+      assert.deepEqual(
+        table('photos').groupBy('doc_type').havingRaw('count(photos.id) > ?', [1]).query().toString(),
+        knex('photos').select('photos.*').groupBy('photos.doc_type')
+          .havingRaw('count(photos.id) > ?', [1]).toString(),
+        'havingRaw works'
+      );
+    }).then(() => {
+      console.log('test select and forPage');
+
+      assert.deepEqual(
+        table('photos').select('id', 'url', 'foo.bar').query().toString(),
+        knex('photos').select(['photos.id', 'photos.url', 'foo.bar']).toString(),
+        'select works as expected'
+      );
+
+      assert.deepEqual(
+        table('photos').forPage(2, 5).query().toString(),
+        knex('photos').select('photos.*').limit(5).offset(5).toString(),
+        'forPage works with supplied batchSize'
+      );
+
+      assert.deepEqual(
+        table('photos').forPage(2).query().toString(),
+        knex('photos').select('photos.*')
+          .limit(table('photos').props.perPage)
+          .offset(table('photos').props.perPage * (2-1))
+          .toString()
+      );
+
+      console.log(
+        table('posts').select('*', raw(`length('sasasd') as test`))
+          .whereRaw(`title like ?'`, ['%foo%'])
+          .query().toString()
+      );
+    }).then(() => {
+      console.log('testing count');
+    }).then(() => Promise.all([
+      table('photos').count(),
+      knex.count('*').from((q) => {
+        q.from('photos').select('photos.*').distinct().as('t1');
+      })
+    ])).then(([count, knexResult]) => {
+      if (isPostgres(knex)) {
+        assert.deepEqual(
+          count,
+          parseInt(knexResult[0].count, 10),
+          'count works and creates a subquery'
+        );
+      } else if (isMysql(knex)) {
+        assert.deepEqual(
+          count,
+          knexResult[0]['count(*)']
+        );
+      } else {
+        throw new UnsupportedDbError;
+      }
+    });
+  });
+}
+
+function isMysql(knex) {
+  return knex.context.client.config.client === 'mysql';
+}
+
+function isPostgres(knex) {
+  return ['pg', 'postgresql'].indexOf(knex.context.client.config.client) > -1;
+}
+
+class UnsupportedDbError extends Error {}
+
+module.exports = testQueryBuilding;
+</file>
+
+<file path="test/orm/testReduce.js">
+const {isString} = require('lodash');
+
+function testReduce(assert, orm) {
+  console.log('testing reduce');
+
+  const {table} = orm.exports;
+
+  return table('posts').reduce((str, p) => {
+    return `${p.title}-${str}`;
+  }, '').then((str) => {
+    console.log(str);
+    assert.ok(isString(str));
+  });
+}
+
+module.exports = testReduce;
+</file>
+
+<file path="test/orm/testRelationJoints.js">
+function testRelationJoints(test, orm) {
+  return Promise.resolve();
+}
+
+module.exports = testRelationJoints;
+</file>
+
+<file path="test/orm/testScopesAndJoints.js">
+function testScopesAndJoints(assert, orm) {
+  const {table} = orm.exports;
+
+  return (() => {
+    console.log('test scopes');
+    return Promise.resolve();
+  })().then(() => table('comments').all()).then((comments) => Promise.all(comments.map(({id}, i) => {
+    return i % 2 === 0 ? table('comments').update(id, {is_flagged: true}) : table('comments').find(id);
+  }))).then((comments) => Promise.all([
+    comments,
+    table('comments').whereFlagged().all(),
+    table('comments').whereNotFlagged().all()
+  ])).then(([comments, flaggedComments, unflaggedComments]) => {
+    assert.deepEqual(comments.filter((_, i) => i % 2 === 0).length, flaggedComments.length);
+
+    comments.filter((_, i) => i % 2 === 0).forEach((comment) => {
+      assert.ok(flaggedComments.map(({id}) => id).indexOf(comment.id) > -1);
+    });
+
+    comments.filter((_, i) => i % 2 !== 0).forEach((comment) => {
+      assert.ok(unflaggedComments.map(({id}) => id).indexOf(comment.id) > -1);
+    });
+  }).then(() => {
+    console.log('test joints');
+  });
+}
+
+module.exports = testScopesAndJoints;
+</file>
+
+<file path="test/orm/testShape.js">
+module.exports = async (assert, orm) => {
+  console.log('testing shape');
+
+  const {shape} = orm.exports;
+
+  const validData = {
+    x: 1,
+    y: 2
+  };
+
+  const dataWithExtraKey = {
+    x: 1,
+    y: 2,
+    z: 3
+  };
+
+  const invalidData = {
+    x: 1,
+    y: 1
+  };
+
+  const validation = shape({
+    x: (x) => x === 1 ? null : 'invalid',
+    y: (y) => new Promise((resolve) => {
+      setTimeout(() => resolve(2), 300);
+    }).then((val) => y === val ? null : 'invalid')
+  });
+
+  console.log('testing valid data');
+  const noErr = await validation.errors(validData);
+  assert.ok(noErr === null);
+
+  console.log('testing data with extra key');
+  const extraKeyErr = await validation.errors(dataWithExtraKey);
+  assert.ok(extraKeyErr.x === null);
+  assert.ok(extraKeyErr.y === null);
+  assert.ok(extraKeyErr.z === 'invalid key');
+
+  console.log('testing invalid data');
+  const invalidDataErr = await validation.errors(invalidData);
+  assert.ok(invalidDataErr.x === null);
+  assert.ok(invalidDataErr.y === 'invalid');
+};
+</file>
+
+<file path="test/orm/testTableDefinitions.js">
+const Table = require('../../src/Table');
+
+function testTableDefinitions(assert, orm) {
+  orm.defineTable({
+    name: 'users',
+
+    props: {
+      uuid: true,
+      timestamps: true
+    },
+
+    relations: {
+      roles() {
+        return this.manyToMany('roles', 'user_role', 'user_id', 'role_id');
+      },
+
+      posts() {
+        return this.hasMany('posts', 'user_id');
+      },
+
+      comments() {
+        return this.hasMany('comments', 'user_id');
+      },
+
+      profilePhoto() {
+        return this.morphOne('photos', 'doc');
+      },
+
+      receivedComments() {
+        return this.hasManyThrough('comments', 'posts', 'user_id', 'post_id');
+      }
+    },
+
+    methods: {
+      hashPassword(password) {
+        // this is just dummy stuff, do not use a base64 to
+        // hash passwords in real life
+        return new Buffer(password).toString('base64');
+      },
+
+      uuidFlag() {
+        return this.props.uuid;
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'roles',
+
+    props: {
+      uuid: true,
+      timestamps: true
+    },
+
+    relations: {
+      users() {
+        return this.manyToMany('users', 'user_role', 'role_id', 'user_id');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'user_role',
+
+    props: {
+      key: ['user_id', 'role_id'],
+      uuid: false,
+      timestamps: true
+    }
+  });
+
+  orm.defineTable({
+    name: 'posts',
+
+    props: {
+      uuid: true,
+      timestamps: true
+    },
+
+    relations: {
+      author() {
+        return this.belongsTo('users', 'user_id');
+      },
+
+      comments() {
+        return this.hasMany('comments', 'post_id');
+      },
+
+      photos() {
+        return this.morphMany('photos', 'doc');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'comments',
+
+    props: {
+      uuid: true,
+      timestamps: true
+    },
+
+    relations: {
+      user() {
+        return this.belongsTo('users', 'user_id');
+      },
+
+      post() {
+        return this.belongsTo('posts', 'post_id');
+      },
+
+      photos() {
+        return this.morphMany('photos', 'doc');
+      }
+    },
+
+    scopes: {
+      whereNotFlagged() {
+        return this.whereNot('is_flagged', true);
+      },
+
+      whereFlagged() {
+        return this.where('is_flagged', true);
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'photos',
+
+    props: {
+      uuid: true,
+      timestamps: true
+    },
+
+    relations: {
+      doc() {
+        return this.morphTo(['users', 'posts', 'comments'], 'doc_type', 'doc_id');
+      },
+
+      detail() {
+        return this.hasOne('photo_details', 'photo_id');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'photo_details',
+
+    props: {
+      timestamps: true
+    },
+
+    relations: {
+      photo() {
+        return this.belongsTo('photos', 'photo_id');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'tags',
+
+    props: {
+      uuid: true,
+      timestamps: true
+    },
+
+    relations: {
+      posts() {
+        return this.tagables('posts');
+      },
+
+      photos() {
+        return this.tagables('photos');
+      }
+    },
+
+    methods: {
+      tagables(table) {
+        return this.manyToMany(table, 'tagable_tag', 'tag_id', 'tagable_id', (j) => {
+          j.on('tagable_tag.tagable_type', '=', this.raw('?', [table]));
+        }).withPivot('tagable_type');
+      },
+
+      joinTagables(table) {
+        return this.tagables(table).join((j) => {
+          j.on('tagable_tag.tagable_type', '=', this.raw('?', ['posts']));
+        }, table);
+      }
+    },
+
+    joints: {
+      joinPosts() {
+        return this.joinTagables('posts');
+      },
+
+      joinPhotos() {
+        return this.joinTagables('photos');
+      }
+    }
+  });
+
+  orm.defineTable({
+    name: 'tagable_tag',
+
+    props: {
+      key: ['tagable_type', 'tagable_id', 'tag_id'],
+      timestamps: true
+    }
+  });
+
+  console.log('testing defined tables');
+
+  // we reached here means tables have been defined as expected
+  Array.from(orm.tables.keys()).forEach((tableName) => {
+    assert.ok(orm.tbl(tableName) instanceof Table, `orm.tbl(${tableName}) instance of Table`);
+  });
+
+  // check to see if methods work as expected
+  assert.deepEqual(orm.tbl('users').uuidFlag(), true, 'method test#1 pass');
+  assert.deepEqual(
+    orm.tbl('users').hashPassword('foo'),
+    new Buffer('foo').toString('base64'),
+    'method test #2 pass'
+  );
+
+  // checking relation definitions
+  Array.from(orm.tbl('tags').definedRelations).forEach((rel) => {
+    assert.notEqual(['posts', 'users', 'photos'].indexOf(rel), -1, `${rel} is valid relation`);
+  });
+
+  // checking method definitions
+  Array.from(orm.tbl('tags').definedMethods).forEach((method) => {
+    assert.notEqual(['tagables', 'joinTagables'].indexOf(method), -1, `${method} is valid method`);
+  });
+
+  // checking joints defintions
+  Array.from(orm.tbl('tags').definedJoints).forEach((joint) => {
+    assert.notEqual(['joinPosts', 'joinUsers', 'joinPhotos'].indexOf(joint), -1, `${joint} is valid joint`);
+  });
+
+  // checking scope definitions
+  Array.from(orm.tbl('comments').definedScopes).forEach((scope) => {
+    assert.notEqual(['whereFlagged', 'whereNotFlagged'].indexOf(scope), -1, `${scope} is valid scope`);
+  });
+}
+
+module.exports = testTableDefinitions;
+</file>
+
+<file path="test/orm/testUpdate.js">
+function testUpdate(assert, orm) {
+  console.log('testing update');
+
+  const {table} = orm.exports;
+
+  return table('posts').all()
+    .then((allPosts) => {
+      const post0 = allPosts[0];
+      const newTitle = post0.title.slice(0, Math.floor(post0.title.length / 2));
+
+      return table('posts').update(post0.id, {title: newTitle})
+        .then((post) => {
+          assert.deepEqual(post.id, post0.id);
+          assert.deepEqual(post.title, newTitle);
+          console.log('update test passed');
+        })
+      ;
+    })
+  ;
+}
+
+
+module.exports = testUpdate;
+</file>
+
+<file path="test/.gitignore">
+config.js
+</file>
+
+<file path="test/config.sample.js">
+module.exports = {
+  // pg
+  db: {
+    client: 'postgresql',
+    connection: {
+      database: 'tabel_test',
+      host: 'localhost',
+      port: 5432,
+      user: 'dev',
+      password: 'dev'
+    },
+    migrations: 'knex_migrations'
+  },
+  redis: {
+    host: 'localhost',
+    port: '6379',
+    keyPrefix: 'test.tabel.'
+  }
+
+  // mysql
+  // db: {
+  //   client: 'mysql',
+  //   connection: {
+  //     database: 'tabel_test',
+  //     host: 'localhost',
+  //     port: 3306,
+  //     user: 'root',
+  //     password: 'root'
+  //   },
+  //   migrations: 'knex_migrations'
+  // },
+  // redis: {
+  //   host: 'localhost',
+  //   port: '6379',
+  //   keyPrefix: 'test.tabel.'
+  // }
+};
+</file>
+
+<file path=".babelrc">
+{
+  "presets": ["es2015", "stage-0"]
+}
+</file>
+
+<file path=".eslintrc">
+{
+  "parser": "babel-eslint",
+
+  "env": {
+    "browser": true,
+    "node": true,
+    "es6": true
+  },
+
+  "ecmaFeatures": {
+    "arrowFunctions": true,
+    "binaryLiterals": true,
+    "blockBindings": true,
+    "classes": true,
+    "defaultParams": true,
+    "destructuring": true,
+    "forOf": true,
+    "generators": true,
+    "modules": true,
+    "objectLiteralComputedProperties": true,
+    "objectLiteralDuplicateProperties": true,
+    "objectLiteralShorthandMethods": true,
+    "objectLiteralShorthandProperties": true,
+    "octalLiterals": true,
+    "regexUFlag": true,
+    "regexYFlag": true,
+    "spread": true,
+    "superInFunctions": true,
+    "templateStrings": true,
+    "unicodeCodePointEscapes": true,
+    "globalReturn": true,
+    "jsx": true
+  },
+
+  "rules": {
+
+    //
+    //Possible Errors
+    //
+    // The following rules point out areas where you might have made mistakes.
+    //
+    "comma-dangle": 2, // disallow or enforce trailing commas
+    "no-cond-assign": 2, // disallow assignment in conditional expressions
+    "no-console": 0, // disallow use of console (off by default in the node environment)
+    "no-constant-condition": 2, // disallow use of constant expressions in conditions
+    "no-control-regex": 2, // disallow control characters in regular expressions
+    "no-debugger": 2, // disallow use of debugger
+    "no-dupe-args": 2, // disallow duplicate arguments in functions
+    "no-dupe-keys": 2, // disallow duplicate keys when creating object literals
+    "no-duplicate-case": 2, // disallow a duplicate case label.
+    "no-empty": 2, // disallow empty statements
+    "no-empty-character-class": 2, // disallow the use of empty character classes in regular expressions
+    "no-ex-assign": 2, // disallow assigning to the exception in a catch block
+    "no-extra-boolean-cast": 2, // disallow double-negation boolean casts in a boolean context
+    "no-extra-parens": 0, // disallow unnecessary parentheses (off by default)
+    "no-extra-semi": 2, // disallow unnecessary semicolons
+    "no-func-assign": 2, // disallow overwriting functions written as function declarations
+    "no-inner-declarations": 2, // disallow function or variable declarations in nested blocks
+    "no-invalid-regexp": 2, // disallow invalid regular expression strings in the RegExp constructor
+    "no-irregular-whitespace": 2, // disallow irregular whitespace outside of strings and comments
+    "no-negated-in-lhs": 2, // disallow negation of the left operand of an in expression
+    "no-obj-calls": 2, // disallow the use of object properties of the global object (Math and JSON) as functions
+    "no-regex-spaces": 2, // disallow multiple spaces in a regular expression literal
+    "no-sparse-arrays": 2, // disallow sparse arrays
+    "no-unreachable": 2, // disallow unreachable statements after a return, throw, continue, or break statement
+    "use-isnan": 2, // disallow comparisons with the value NaN
+    "valid-jsdoc": 2, // Ensure JSDoc comments are valid (off by default)
+    "valid-typeof": 2, // Ensure that the results of typeof are compared against a valid string
+
+    //
+    // Best Practices
+    //
+    // These are rules designed to prevent you from making mistakes.
+    // They either prescribe a better way of doing something or help you avoid footguns.
+    //
+    "block-scoped-var": 0, // treat var statements as if they were block scoped (off by default). 0: deep destructuring is not compatible https://github.com/eslint/eslint/issues/1863
+    "complexity": 0, // specify the maximum cyclomatic complexity allowed in a program (off by default)
+    "consistent-return": 2, // require return statements to either always or never specify values
+    "curly": 2, // specify curly brace conventions for all control statements
+    "default-case": 2, // require default case in switch statements (off by default)
+    "dot-notation": 2, // encourages use of dot notation whenever possible
+    "eqeqeq": 2, // require the use of === and !==
+    "guard-for-in": 2, // make sure for-in loops have an if statement (off by default)
+    "no-alert": 2, // disallow the use of alert, confirm, and prompt
+    "no-caller": 2, // disallow use of arguments.caller or arguments.callee
+    "no-div-regex": 2, // disallow division operators explicitly at beginning of regular expression (off by default)
+    "no-eq-null": 2, // disallow comparisons to null without a type-checking operator (off by default)
+    "no-eval": 2, // disallow use of eval()
+    "no-extend-native": 2, // disallow adding to native types
+    "no-extra-bind": 2, // disallow unnecessary function binding
+    "no-fallthrough": 2, // disallow fallthrough of case statements
+    "no-floating-decimal": 2, // disallow the use of leading or trailing decimal points in numeric literals (off by default)
+    "no-implied-eval": 2, // disallow use of eval()-like methods
+    "no-iterator": 2, // disallow usage of __iterator__ property
+    "no-labels": 2, // disallow use of labeled statements
+    "no-lone-blocks": 2, // disallow unnecessary nested blocks
+    "no-loop-func": 2, // disallow creation of functions within loops
+    "no-multi-spaces": 2, // disallow use of multiple spaces
+    "no-multi-str": 2, // disallow use of multiline strings
+    "no-native-reassign": 2, // disallow reassignments of native objects
+    "no-new": 2, // disallow use of new operator when not part of the assignment or comparison
+    "no-new-func": 2, // disallow use of new operator for Function object
+    "no-new-wrappers": 2, // disallows creating new instances of String,Number, and Boolean
+    "no-octal": 2, // disallow use of octal literals
+    "no-octal-escape": 2, // disallow use of octal escape sequences in string literals, such as var foo = "Copyright \251";
+    # "no-param-reassign": 2, // disallow reassignment of function parameters (off by default)
+    "no-proto": 2, // disallow usage of __proto__ property
+    "no-redeclare": 2, // disallow declaring the same variable more then once
+    "no-return-assign": 2, // disallow use of assignment in return statement
+    "no-script-url": 2, // disallow use of javascript: urls.
+    "no-self-compare": 2, // disallow comparisons where both sides are exactly the same (off by default)
+    "no-sequences": 2, // disallow use of comma operator
+    "no-throw-literal": 2, // restrict what can be thrown as an exception (off by default)
+    "no-unused-expressions": 2, // disallow usage of expressions in statement position
+    "no-void": 2, // disallow use of void operator (off by default)
+    "no-warning-comments": [0, {"terms": ["todo", "fixme"], "location": "start"}], // disallow usage of configurable warning terms in comments": 2, // e.g. TODO or FIXME (off by default)
+    "no-with": 2, // disallow use of the with statement
+    "radix": 2, // require use of the second argument for parseInt() (off by default)
+    "vars-on-top": 2, // requires to declare all vars on top of their containing scope (off by default)
+    "wrap-iife": 2, // require immediate function invocation to be wrapped in parentheses (off by default)
+    "yoda": 2, // require or disallow Yoda conditions
+
+    //
+    // Strict Mode
+    //
+    // These rules relate to using strict mode.
+    //
+    "strict": 0, // controls location of Use Strict Directives. 0: required by `babel-eslint`
+
+    //
+    // Variables
+    //
+    // These rules have to do with variable declarations.
+    //
+    "no-catch-shadow": 2, // disallow the catch clause parameter name being the same as a variable in the outer scope (off by default in the node environment)
+    "no-delete-var": 2, // disallow deletion of variables
+    "no-label-var": 2, // disallow labels that share a name with a variable
+    "no-undef": 2, // disallow use of undeclared variables unless mentioned in a /*global */ block
+    "no-undef-init": 2, // disallow use of undefined when initializing variables
+    "no-undefined": 2, // disallow use of undefined variable (off by default)
+    "no-unused-vars": 2, // disallow declaration of variables that are not used in the code
+
+    //
+    //Stylistic Issues
+    //
+    // These rules are purely matters of style and are quite subjective.
+    //
+    "indent": [1, 2, {"SwitchCase": 1}], // this option sets a specific tab width for your code (off by default)
+    # "brace-style": 1, // enforce one true brace style (off by default)
+    "comma-spacing": [1, {"before": false, "after": true}], // enforce spacing before and after comma
+    "comma-style": [1, "last"], // enforce one true comma style (off by default)
+    "consistent-this": [1, "_this"], // enforces consistent naming when capturing the current execution context (off by default)
+    "eol-last": 1, // enforce newline at the end of file, with no multiple empty lines
+    "func-names": 0, // require function expressions to have a name (off by default)
+    "func-style": 0, // enforces use of function declarations or expressions (off by default)
+    "key-spacing": [1, {"beforeColon": false, "afterColon": true}], // enforces spacing between keys and values in object literal properties
+    # "max-nested-callbacks": [1, 5], // specify the maximum depth callbacks can be nested (off by default)
+    "new-cap": [1, {newIsCap: true, capIsNew: false}], // require a capital letter for constructors
+    "new-parens": 1, // disallow the omission of parentheses when invoking a constructor with no arguments
+    "newline-after-var": 0, // allow/disallow an empty newline after var statement (off by default)
+    "no-array-constructor": 1, // disallow use of the Array constructor
+    "no-inline-comments": 1, // disallow comments inline after code (off by default)
+    # "no-lonely-if": 1, // disallow if as the only statement in an else block (off by default)
+    "no-mixed-spaces-and-tabs": 1, // disallow mixed spaces and tabs for indentation
+    "no-multiple-empty-lines": [1, {"max": 2}], // disallow multiple empty lines (off by default)
+    "no-nested-ternary": 0, // disallow nested ternary expressions (off by default)
+    "no-new-object": 1, // disallow use of the Object constructor
+    "no-spaced-func": 1, // disallow space between function identifier and application
+    "no-ternary": 0, // disallow the use of ternary operators (off by default)
+    "no-trailing-spaces": 1, // disallow trailing whitespace at the end of lines
+    # "no-underscore-dangle": 1, // disallow dangling underscores in identifiers
+    "one-var": [1, "never"], // allow just one var statement per function (off by default)
+    "operator-assignment": [1, "never"], // require assignment operator shorthand where possible or prohibit it entirely (off by default)
+    "padded-blocks": [1, "never"], // enforce padding within blocks (off by default)
+    "quote-props": [1, "as-needed"], // require quotes around object literal property names (off by default)
+    # "quotes": [1, "single"], // specify whether double or single quotes should be used
+    "semi": [1, "always"], // require or disallow use of semicolons instead of ASI
+    "semi-spacing": [1, {"before": false, "after": true}], // enforce spacing before and after semicolons
+    "sort-vars": 0, // sort variables within the same declaration block (off by default)
+    "space-before-blocks": [1, "always"], // require or disallow space before blocks (off by default)
+    "space-before-function-paren": [1, {"anonymous": "always", "named": "never"}], // require or disallow space before function opening parenthesis (off by default)
+    "computed-property-spacing": [2, "never"],
+    "array-bracket-spacing": [2, "never"],
+    "object-curly-spacing": [2, "never"],
+    "space-in-parens": [1, "never"], // require or disallow spaces inside parentheses (off by default)
+    "space-unary-ops": [1, {"words": true, "nonwords": false}], // Require or disallow spaces before/after unary operators (words on by default, nonwords off by default)
+    "spaced-comment": [2, "always"], // require or disallow a space immediately following the // in a line comment (off by default)
+    "wrap-regex": 0, // require regex literals to be wrapped in parentheses (off by default)
+
+    //
+    // ECMAScript 6
+    //
+    // These rules are only relevant to ES6 environments and are off by default.
+    //
+    "no-var": 2, // require let or const instead of var (off by default)
+    "generator-star-spacing": [2, "before"], // enforce the spacing around the * in generator functions (off by default)
+
+    //
+    // Legacy
+    //
+    // The following rules are included for compatibility with JSHint and JSLint.
+    // While the names of the rules may not match up with the JSHint/JSLint counterpart,
+    // the functionality is the same.
+    //
+    "max-depth": [2, 3], // specify the maximum depth that blocks can be nested (off by default)
+    "max-len": [2, 135, 2], // specify the maximum length of a line in your program (off by default)
+    # "max-params": [2, 5], // limits the number of parameters that can be used in the function declaration. (off by default)
+    "max-statements": 0, // specify the maximum number of statement allowed in a function (off by default)
+    "no-bitwise": 0, // disallow use of bitwise operators (off by default)
+    "no-plusplus": 2, // disallow use of unary operators, ++ and -- (off by default)
+  }
+}
+</file>
+
+<file path=".gitignore">
+node_modules
+npm-debug.log
+lib
+</file>
+
+<file path=".npmignore">
+test
+.babelrc
+npm-debug.log
+</file>
+
+<file path="LICENSE">
+Copyright (c) 2015 Kapil Verma
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+</file>
+
+<file path="package.json">
+{
+  "name": "tabel",
+  "version": "3.0.1",
+  "repository": "https://github.com/fractaltech/tabel",
+  "description": "A simple orm for PostgreSQL which works with simple javascript objects and arrays",
+  "main": "lib/Orm.js",
+  "homepage": "https://github.com/fractaltech/tabel",
+  "scripts": {
+    "prepublishOnly": "npm run build",
+    "clean": "rm -rf lib/",
+    "build": "npm run clean && babel src --out-dir lib/ && cp src/migration.stub lib/migration.stub",
+    "test": "npm run test.kredis && npm run test.orm && npm run test.collisions 1000 100 && npm run test.migrator default && npm run test.migrator custom && npm run test.migrate.cli",
+    "test.kredis": "babel-node test/kredis/main.js",
+    "test.orm": "babel-node test/orm/main.js",
+    "test.collisions": "babel-node test/collisions/main.js",
+    "test.migrator": "babel-node test/migrator/main.js",
+    "test.migrate.cli": "babel-node test/migrator/cli.js"
+  },
+  "author": "Kapil Verma <kapv89@gmail.com>",
+  "keywords": [
+    "object-relational-mapper",
+    "orm",
+    "postgresql",
+    "postgres",
+    "redis",
+    "mysql"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "file-exists": "^2.0.0",
+    "isusableobject": "^0.1.2",
+    "knex": "^0.21.1",
+    "lodash": "^4.17.11",
+    "md5": "^2.2.1",
+    "redisdsl": "^1.0.3",
+    "uuid": "^2.0.3"
+  },
+  "devDependencies": {
+    "babel-cli": "^6.26.0",
+    "babel-eslint": "^6.1.2",
+    "babel-preset-es2015": "^6.24.1",
+    "babel-preset-stage-0": "^6.5.0",
+    "eslint": "^2.13.1",
+    "faker": "^3.1.0",
+    "mysql": "^2.15.0",
+    "pg": "^8.0.3",
+    "rimraf": "^2.5.4"
+  }
+}
+</file>
+
+<file path="readme.md">
+# Tabel - node.js ORM for PostgreSQL
+
+## A simple orm for PostgreSQL, built over [knex.js](http://knexjs.org/) which works with simple javascript objects and arrays.
+
+#### MIT License
+
+`npm install --save tabel` this installs v3
+
+If you are an existing tabel user, use:
+`npm install --save tabel@2`
+
+## Docs only for v2
+#### [Read the docs](https://github.com/fractaltech/tabel/wiki).
+
+Following tests are available:
+1. `npm run test.orm`
+2. `npm run test.collisions`
+3. `npm run test.migrator`
+4. `npm run test.migrate.cli`
+
+Before running tests, copy `test/config.sample.js` to `test/config.js`.
+
+### V3 notes
+
+1. Added `scoperAsync`. `const {scoperAsync} = require('app/orm');`.
+2. Working on dynamic-query-chain-classes.
+3. using rdisdsl instead of kredis
+4. `autoId` table definition flag changed to `uuid`. Breaks BC
+5. Added mysql support with `uuid` flag `true`
+6. Added mysql support with `increments` flag `true`
+</file>
+
+<file path="v3notes">
+1. using rdisdsl instead of kredis
+2. `autoId` table definition flag changed to `uuid`
+3. Added mysql support with `uuid` flag `true`
+4. Added mysql support with `increments` flag true
+</file>
+
+</files>
