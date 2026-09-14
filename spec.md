@@ -31,7 +31,8 @@
       1. There are no $.entities.org in the $.storage.org-cache.
          1. In this case, a $.ui.no-org-component is shown with the $.ui.create-org-button.
       2. There are $.entities.org objects in the $.storage.org-cache.
-         1. In this case, the 
+         1. In this case, the $.ui.OrgCard components are displayed, one for each org.
+            1. The $.ui.OrgCard component contains the name of the org, the $.auth.user's roles in the org.
 
 
 #### $.auth.auth-token.web
