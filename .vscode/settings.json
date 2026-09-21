@@ -1,0 +1,5 @@
+{
+    "pratyaya.roots": [
+        "spec/ui/**/*.md"
+    ]
+}
