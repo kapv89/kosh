@@ -8,6 +8,20 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+blake2 = "0.11.0"
+kosh-git = { version = "0.1.0", path = "../kosh-git" }
+kosh-ids = { version = "0.1.0", path = "../kosh-ids" }
+kosh-proto = { version = "0.1.0", path = "../kosh-proto" }
+kosh-schema = { version = "0.1.0", path = "../kosh-schema" }
+kosh-store = { version = "0.1.0", path = "../kosh-store" }
+regex = "1.13.1"
+rusqlite = "0.40.2"
+thiserror = "2.0.21"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+git2 = { version = "0.21.0", default-features = false }
+proptest = "1.11.0"
+tempfile = "3.27.0"

@@ -8,6 +8,14 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+chrono = "0.4.45"
+hex = "0.4.3"
+kosh-ids = { version = "0.1.0", path = "../kosh-ids" }
+kosh-proto = { version = "0.1.0", path = "../kosh-proto" }
+regex = "1.13.1"
+rust_decimal = "1.43.0"
+serde_json = "1.0.151"
+thiserror = "2.0.21"
 
 [lints]
 workspace = true

@@ -1,0 +1,79 @@
+# Ocean inbound bill of lading, from the Mundra-to-Sanand cold-chain scenario.
+form_id: "ocean_manifest"
+name: "Ocean Inbound BoL"
+module_id: "freight_core"
+description: "A vessel manifest line arriving at Mundra."
+
+fields {
+  field_id: "container_id"
+  label: "Container ID"
+  field_type: STRING
+  is_required: true
+  is_unique: true
+  validation_regex: "^[A-Z]{4}[0-9]{7}$"
+}
+fields {
+  field_id: "vessel_name"
+  label: "Vessel"
+  field_type: STRING
+  is_required: true
+}
+fields {
+  field_id: "gross_weight_kg"
+  label: "Gross weight (kg)"
+  field_type: DECIMAL
+}
+fields {
+  field_id: "reefer"
+  label: "Reefer container"
+  field_type: BOOLEAN
+  default_value: "false"
+}
+fields {
+  field_id: "icegate_seal_hash"
+  label: "ICEGATE customs seal hash"
+  field_type: STRING
+  validation_regex: "^[0-9a-f]{64}$"
+}
+fields {
+  field_id: "arrived_on"
+  label: "Arrived on"
+  field_type: DATE
+}
+fields {
+  field_id: "priority"
+  label: "Priority"
+  field_type: ENUM
+  enum_spec { values: ["normal", "urgent", "pharma_cold"] }
+  default_value: "normal"
+}
+
+status_graph {
+  initial_status_id: "manifest_drafted"
+  statuses {
+    status_id: "manifest_drafted"
+    label: "Manifest Drafted"
+    permitted_transitions: ["arrived_terminal", "customs_hold"]
+  }
+  statuses {
+    status_id: "arrived_terminal"
+    label: "Arrived at Terminal"
+    permitted_transitions: ["customs_hold", "cleared_for_discharge"]
+  }
+  statuses {
+    status_id: "customs_hold"
+    label: "Customs Hold"
+    permitted_transitions: ["cleared_for_discharge"]
+  }
+  statuses {
+    status_id: "cleared_for_discharge"
+    label: "Cleared for Discharge"
+    permitted_transitions: ["gated_out"]
+    required_fields: ["icegate_seal_hash"]
+  }
+  statuses {
+    status_id: "gated_out"
+    label: "Gated Out"
+    is_terminal: true
+  }
+}

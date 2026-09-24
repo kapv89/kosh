@@ -8,6 +8,15 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+blake2 = "0.11.0"
+kosh-ids = { version = "0.1.0", path = "../kosh-ids" }
+kosh-proto = { version = "0.1.0", path = "../kosh-proto" }
+kosh-schema = { version = "0.1.0", path = "../kosh-schema" }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+thiserror = "2.0.21"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
