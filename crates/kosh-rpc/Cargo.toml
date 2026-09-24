@@ -1,0 +1,13 @@
+[package]
+name = "kosh-rpc"
+description = "RPC service definitions and handlers over KFP (Part 11)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

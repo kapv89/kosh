@@ -1,0 +1,76 @@
+// Session and node methods (build spec 11.1).
+syntax = "proto3";
+package kosh.rpc.v1;
+
+import "kosh/rpc/v1/common.proto";
+import "kosh/node/v1/config.proto";
+import "kosh/node/v1/enrolment.proto";
+
+message PingRequest { RequestHeader header = 1; }
+message PingResponse { int64 at = 1; bytes node_id = 2; kosh.node.v1.NodeRole role = 3; uint32 epoch = 4; }
+
+// Sent inside the Noise XX handshake session used only for enrolment (build spec 10.2).
+message EnrolRequest {
+  string org_id = 1;
+  bytes token_secret = 2;
+  bytes device_pubkey = 3;
+  kosh.node.v1.DeviceInfo device_info = 4;
+}
+message EnrolResponse {
+  kosh.node.v1.NodeConfig org_config = 1;
+  string schema_head = 2;
+  bytes node_id = 3;
+  bytes user_id = 4;
+}
+
+// Wipe is delivered as a control message (kosh.node.v1.Wipe) in response to a handshake; this
+// pair exists so the acknowledgement travels through the same RPC plumbing as everything else.
+message WipeRequest { RequestHeader header = 1; }
+message WipeResponse { bool wiped = 1; }
+
+message GetOrgInfoRequest { RequestHeader header = 1; }
+message GetOrgInfoResponse {
+  string org_id = 1;
+  string org_hash = 2;
+  bytes primary_node = 3;
+  uint32 epoch = 4;
+  string schema_head = 5;
+  kosh.node.v1.NodeRole this_node_role = 6;   // this node's role in this org
+}
+
+message FetchSchemaRequest { RequestHeader header = 1; repeated string form_ids = 2; }
+message FetchSchemaResponse {
+  string schema_head = 1;
+  map<string, bytes> files = 2;               // repo path → textproto bytes
+  map<string, string> form_heads = 3;         // form_id → applied commit sha
+}
+
+message ReportSchemaHeadRequest { RequestHeader header = 1; map<string, string> form_heads = 2; }
+message ReportSchemaHeadResponse { repeated string behind_form_ids = 1; }
+
+message NodeInfo {
+  bytes node_id = 1;
+  bytes pubkey = 2;
+  kosh.node.v1.NodeRole role = 3;
+  bytes user_id = 4;
+  int64 enrolled_at = 5;
+  int64 last_seen_at = 6;
+  string last_seen_schema_head = 7;
+  NodeStatus status = 8;
+}
+enum NodeStatus {
+  NODE_STATUS_UNSPECIFIED = 0;
+  NODE_ACTIVE = 1;
+  NODE_REVOKED = 2;
+  NODE_WIPED = 3;
+  NODE_EVICTED = 4;
+}
+
+message ListNodesRequest { RequestHeader header = 1; }
+message ListNodesResponse { repeated NodeInfo nodes = 1; }
+
+message RevokeNodeRequest { RequestHeader header = 1; bytes node_id = 2; bool wipe = 3; string reason = 4; }
+message RevokeNodeResponse { NodeInfo node = 1; }
+
+message EvictNodeRequest { RequestHeader header = 1; bytes node_id = 2; }
+message EvictNodeResponse { NodeInfo node = 1; }

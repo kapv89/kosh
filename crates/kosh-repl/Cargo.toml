@@ -1,0 +1,13 @@
+[package]
+name = "kosh-repl"
+description = "Replication: op log, streaming, ACKs, replica apply, failover (Part 13)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

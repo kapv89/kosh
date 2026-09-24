@@ -1,0 +1,75 @@
+// Schema and repo methods (build spec 11.1, Part 8).
+syntax = "proto3";
+package kosh.rpc.v1;
+
+import "kosh/rpc/v1/common.proto";
+import "kosh/schema/v1/form.proto";
+import "kosh/schema/v1/module.proto";
+import "kosh/schema/v1/migration.proto";
+
+message ListModulesRequest { RequestHeader header = 1; }
+message ListModulesResponse { repeated kosh.schema.v1.ModuleDefinition modules = 1; }
+
+message UpsertModuleRequest { RequestHeader header = 1; kosh.schema.v1.ModuleDefinition module = 2; }
+message UpsertModuleResponse { kosh.schema.v1.ModuleDefinition module = 1; string commit_sha = 2; }
+
+message ListFormsRequest { RequestHeader header = 1; string module_id = 2; }
+message ListFormsResponse { repeated kosh.schema.v1.FormDefinition forms = 1; }
+
+message GetFormRequest { RequestHeader header = 1; string form_id = 2; string sha = 3; }
+message GetFormResponse { kosh.schema.v1.FormDefinition form = 1; string commit_sha = 2; string textproto = 3; }
+
+// Validate + commit. If the form already exists, a migration is generated (not applied).
+message UpsertFormRequest { RequestHeader header = 1; string textproto = 2; string message = 3; }
+message UpsertFormResponse {
+  kosh.schema.v1.FormDefinition form = 1;
+  string commit_sha = 2;
+  bool applied = 3;                               // true for a new form
+  kosh.schema.v1.Migration generated_migration = 4;  // set when the form existed
+}
+
+message MigrationInfo {
+  kosh.schema.v1.Migration migration = 1;
+  int64 applied_at = 2;                          // 0 = not applied
+  string rollback_of = 3;
+}
+
+message ListMigrationsRequest { RequestHeader header = 1; string form_id = 2; }
+message ListMigrationsResponse { repeated MigrationInfo migrations = 1; }
+
+message ApplyMigrationRequest { RequestHeader header = 1; uint64 seq = 2; bool evict_pending = 3; bool allow_data_loss = 4; }
+message ApplyMigrationResponse { MigrationInfo migration = 1; MigrationStatusResponse status = 2; }
+
+message MigrationStatusRequest { RequestHeader header = 1; uint64 seq = 2; }
+message MigrationStatusResponse {
+  uint64 seq = 1;
+  repeated bytes acked = 2;
+  repeated bytes pending = 3;
+  repeated bytes evicted = 4;
+  repeated bytes would_evict = 5;                // shown to the admin before --evict-pending
+  bool policy_satisfied = 6;
+}
+
+message CommitInfo {
+  string sha = 1;
+  string author = 2;
+  string message = 3;
+  int64 at = 4;
+  repeated string paths = 5;
+}
+
+message RepoLogRequest { RequestHeader header = 1; string path = 2; uint32 limit = 3; string branch = 4; }
+message RepoLogResponse { repeated CommitInfo commits = 1; }
+
+message RepoReadRequest { RequestHeader header = 1; string path = 2; string sha = 3; }
+message RepoReadResponse { bytes content = 1; string sha = 2; bool is_dir = 3; repeated string entries = 4; }
+
+message FileChange { string path = 1; bytes content = 2; bool delete = 3; }
+
+// Any file. Validation/compile depends on the path prefix (forms/, hooks/, scripts/, ui/, ...).
+// Nothing is committed unless validation and compile succeed in memory.
+message RepoWriteRequest { RequestHeader header = 1; repeated FileChange changes = 2; string message = 3; string branch = 4; }
+message RepoWriteResponse { string commit_sha = 1; repeated Diagnostic diagnostics = 2; }
+
+message RepoRollbackRequest { RequestHeader header = 1; string sha = 2; bool allow_data_loss = 3; }
+message RepoRollbackResponse { string commit_sha = 1; repeated string reversed_changes = 2; }

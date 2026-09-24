@@ -1,0 +1,18 @@
+// Enrolment token payload (build spec 10.2). Base64url-encoded, rendered as a QR code by the UI
+// and as text by the CLI.
+syntax = "proto3";
+package kosh.node.v1;
+
+message EnrolmentToken {
+  string org_id = 1;
+  bytes primary_node_pubkey = 2;    // pinned; the XX handshake verifies it
+  repeated string primary_endpoints = 3;
+  bytes token_secret = 4;           // the primary stores only its hash
+  int64 expires_at = 5;             // unix millis
+}
+
+message DeviceInfo {
+  string platform = 1;              // "linux", "macos", "android", "ios", "web"
+  string app = 2;                   // "desktop", "mobile", "web", "cli"
+  string hostname = 3;
+}

@@ -1,0 +1,19 @@
+// Org scripts (build spec 5.3). Stored as scripts/<script_id>.textproto with the TS beside it.
+syntax = "proto3";
+package kosh.schema.v1;
+
+message OrgScriptDefinition {
+  string script_id = 1;
+  string script_path = 2;
+  string description = 3;
+  repeated ScriptTrigger triggers = 4;
+  bool enabled = 5;
+}
+
+message ScriptTrigger {
+  oneof kind {
+    bool ad_hoc = 1;
+    string cron = 2;            // 5-field cron, UTC
+    string on_event = 3;        // "form:<form_id>:<HookEvent>" — routes a form event to an org script
+  }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "kosh-hooks"
+description = "boa_engine runtime, host bridge, TS to JS via swc, script cache (Part 9)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

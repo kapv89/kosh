@@ -1,0 +1,156 @@
+// Shared RPC types (build spec Part 11, 12.1).
+syntax = "proto3";
+package kosh.rpc.v1;
+
+// Every request carries this. The session already authenticates the node.
+message RequestHeader {
+  string org_id = 1;
+  string request_id = 2;
+  bytes acting_user_id = 3;
+  bytes agent_id = 4;              // empty unless an agent acts
+  bytes bypass_token = 5;          // canonical bytes of BypassToken; empty unless presented
+}
+
+// The payload of a KFP client-RPC frame (msg_type 0x01), both directions. Requests set `body` to
+// the method's request message. Responses reuse `request_id` and set `body` (the method's response
+// message) or `error`. This is how "every response is oneof {ok, error}" is realised once rather
+// than in 64 response messages. Requests may be pipelined; responses may arrive out of order.
+message Envelope {
+  uint64 request_id = 1;
+  string method = 2;
+  oneof payload {
+    bytes body = 3;
+    KoshError error = 4;
+  }
+}
+
+// The codes are the $.outcomes catalogue in spec/ui/05-outcomes.md plus transport-level codes.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  PERMISSION_DENIED = 1;           // $.outcomes.denied-by-acl
+  REJECTED_BY_HOOK = 2;            // $.outcomes.rejected-by-hook
+  INVALID_INPUT = 3;               // $.outcomes.invalid-input
+  CLAIM_REFUSED = 4;               // $.outcomes.claim-refused
+  RECALLED = 5;                    // $.outcomes.recalled
+  SCHEMA_SUPERSEDED = 6;           // $.outcomes.schema-superseded
+  PRIMARY_UNREACHABLE = 7;         // $.outcomes.offline-unavailable
+  COMPILE_FAILED = 8;              // $.outcomes.compile-failed
+  MIGRATION_PENDING = 9;           // $.outcomes.migration-pending
+  WASM_FAILED = 10;                // $.outcomes.out-of-fuel, and wasm traps
+  HOOK_LIMIT_EXCEEDED = 11;        // timeout, memory, recursion, call-count limits
+  TRANSITION_NOT_PERMITTED = 12;   // target status not in permitted_transitions
+  NOT_FOUND = 13;                  // also returned for other orgs' data, so existence never leaks
+  CONFLICT = 14;                   // expected_rev mismatch (same-node concurrency only)
+  UNAVAILABLE = 15;                // e.g. a replica answering a client RPC
+  INTERNAL = 16;
+  REVOKED = 17;                    // session-level refusal of a revoked node or user
+}
+
+message KoshError {
+  ErrorCode code = 1;
+  string message = 2;              // for REJECTED_BY_HOOK this is the hook's user-facing text
+  oneof detail {
+    ClaimRefusedDetail claim_refused = 3;
+    RecalledDetail recalled = 4;
+    SchemaSupersededDetail schema_superseded = 5;
+    InvalidInputDetail invalid_input = 6;
+    PermissionDeniedDetail permission_denied = 7;
+    HookLimitDetail hook_limit = 8;
+    WasmFailedDetail wasm_failed = 9;
+    TransitionNotPermittedDetail transition_not_permitted = 10;
+    CompileFailedDetail compile_failed = 11;
+    UnavailableDetail unavailable = 12;
+    MigrationPendingDetail migration_pending = 13;
+  }
+}
+
+// KOSH-OPEN(#11): whether holder_node is disclosed to non-admins is undecided.
+// Default: disclose the node id, never the user.
+message ClaimRefusedDetail { bytes holder_node = 1; int64 since = 2; }
+message RecalledDetail { int64 at = 1; string reason = 2; bytes kept_as_draft_id = 3; }
+message SchemaSupersededDetail { string node_head = 1; string primary_head = 2; string form_id = 3; }
+message InvalidInputDetail { repeated FieldError field_errors = 1; }
+message FieldError { string field_id = 1; string reason = 2; }
+message PermissionDeniedDetail { string action = 1; string scope = 2; }
+message HookLimitDetail { string which = 1; string script_path = 2; }
+message WasmFailedDetail { string reason = 1; string module = 2; }
+message TransitionNotPermittedDetail { string from_status = 1; string to_status = 2; repeated string permitted = 3; }
+message CompileFailedDetail { repeated Diagnostic diagnostics = 1; }
+message UnavailableDetail { string reason = 1; }
+message MigrationPendingDetail { uint64 seq = 1; repeated bytes pending_nodes = 2; }
+
+message Diagnostic {
+  string path = 1;
+  uint32 line = 2;
+  uint32 column = 3;
+  Severity severity = 4;
+  string message = 5;
+  string rule = 6;                 // e.g. "banned-global:window"
+}
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_ERROR = 1;
+  SEVERITY_WARNING = 2;
+  SEVERITY_INFO = 3;
+}
+
+// ---- Records -------------------------------------------------------------------------------
+
+enum DataState {
+  DATA_STATE_UNSPECIFIED = 0;
+  DRAFT = 1;
+  UPLOADED = 2;
+  DOWNLOADED = 3;
+  DISCARDED = 4;
+}
+
+message Value {
+  oneof kind {
+    bool null_value = 1;           // present and true means SQL NULL
+    string string_value = 2;       // STRING, TEXT, DATE, DATETIME, ENUM, DECIMAL (canonical), JSON
+    int64 int_value = 3;           // INTEGER
+    bool bool_value = 4;           // BOOLEAN
+    bytes bytes_value = 5;         // BLOB, SIGNATURE, REFERENCE (16-byte UUID)
+    bytes blob_ref = 6;            // BLAKE2s-256 hash of a value held in the blob store
+  }
+}
+
+// One record. System columns are explicit; user fields go in `fields`. Business status and data
+// state are separate fields and are never derived from one another (non-negotiable #6).
+message Record {
+  string form_id = 1;
+  bytes id = 2;
+  string status = 3;
+  DataState data_state = 4;
+  bytes owner_node = 5;
+  bytes lease_id = 6;
+  bytes origin_node = 7;
+  bytes created_by = 8;
+  bytes updated_by = 9;
+  int64 created_at = 10;
+  int64 updated_at = 11;
+  int64 uploaded_at = 12;
+  int64 discarded_at = 13;
+  int64 ttl_expires_at = 14;
+  uint64 rev = 15;
+  string schema_commit = 16;
+  bytes hash = 17;
+  bool confirmed = 18;             // quorum-confirmed (read-safe); [proposed] 13.4
+  map<string, Value> fields = 19;
+}
+
+// Build spec 11.2. Compiled to parameterised SQL by kosh-store; column names are validated
+// against the form definition, never interpolated from the client.
+message RecordFilter {
+  repeated Predicate where = 1;      // AND
+  repeated string status_in = 2;
+  repeated DataState data_state_in = 3;
+  repeated OrderBy order_by = 4;
+  bool include_discarded = 5;
+}
+message Predicate { string field = 1; Op op = 2; Value value = 3; repeated Value values = 4; }
+enum Op { EQ = 0; NE = 1; LT = 2; LTE = 3; GT = 4; GTE = 5; IN = 6; LIKE = 7; IS_NULL = 8; NOT_NULL = 9; }
+message OrderBy { string field = 1; bool descending = 2; }
+
+message Page { uint32 limit = 1; string cursor = 2; }
+message PageInfo { string next_cursor = 1; uint64 total = 2; }

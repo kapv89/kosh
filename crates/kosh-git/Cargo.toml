@@ -1,0 +1,13 @@
+[package]
+name = "kosh-git"
+description = "git2 wrapper: tenant repos, branches, commit, revert, tree read (Part 8)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

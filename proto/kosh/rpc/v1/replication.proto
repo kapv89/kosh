@@ -1,0 +1,19 @@
+// Replication methods, primary ↔ replica only (build spec Part 13).
+syntax = "proto3";
+package kosh.rpc.v1;
+
+import "kosh/rpc/v1/common.proto";
+import "kosh/ops/v1/ops.proto";
+
+message StreamOpsRequest { RequestHeader header = 1; uint32 from_epoch = 2; uint64 from_seq = 3; }
+message StreamOpsResponse { repeated kosh.ops.v1.MutatingDomainOp ops = 1; }
+
+message AckOpRequest { RequestHeader header = 1; kosh.ops.v1.DomainOpAck ack = 2; }
+message AckOpResponse { bool quorum_confirmed = 1; }
+
+message RequestSnapshotRequest { RequestHeader header = 1; uint32 epoch = 2; uint64 last_acked_seq = 3; }
+message RequestSnapshotResponse { uint32 epoch = 1; uint64 seq = 2; bytes sqlite_snapshot = 3; bytes repo_pack = 4; bytes state_root = 5; }
+
+// Admin, on the replica.
+message PromoteRequest { RequestHeader header = 1; bool force = 2; }
+message PromoteResponse { kosh.ops.v1.PromotionCertificate certificate = 1; }

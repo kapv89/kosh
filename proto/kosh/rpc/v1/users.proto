@@ -1,0 +1,102 @@
+// Users, roles and ACL (build spec 10.3–10.5, 11.1).
+// KOSH-OPEN(#10): the ACL model (verbs, scopes, row filters) needs a yes/no before M4.
+syntax = "proto3";
+package kosh.rpc.v1;
+
+import "kosh/rpc/v1/common.proto";
+
+enum UserKind {
+  USER_KIND_UNSPECIFIED = 0;
+  HUMAN = 1;
+  AGENT = 2;
+}
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  USER_ACTIVE = 1;
+  USER_REVOKED = 2;
+}
+
+message User {
+  bytes id = 1;
+  string username = 2;              // [a-z0-9_]{2,32}, unique per org
+  UserKind kind = 3;
+  bytes pubkey = 4;
+  UserStatus status = 5;
+  int64 created_at = 6;
+  uint32 auth_ttl_seconds = 7;
+  repeated string roles = 8;
+}
+
+// Build spec 10.4.
+enum Action {
+  ACTION_UNSPECIFIED = 0;
+  READ = 1;
+  CREATE = 2;
+  UPDATE = 3;
+  DELETE = 4;
+  CLAIM = 5;
+  TRANSITION = 6;
+  RECALL = 7;
+  RESTORE = 8;
+  ADMIN_SCHEMA = 9;
+  ADMIN_HOOKS = 10;
+  ADMIN_SCRIPTS = 11;
+  ADMIN_UI = 12;
+  ADMIN_USERS = 13;
+  ADMIN_NODES = 14;
+  RUN_SCRIPT = 15;
+  EXPORT = 16;
+}
+
+// scope: "org" | "module:<id>" | "form:<id>" | "form:<id>/status:<id>".
+// A grant at a broader scope implies the same action at narrower scopes; there are no denies.
+message Grant { string scope = 1; Action action = 2; }
+
+// Per role, per form: an extra conjunct on every read and a check on every write (10.5).
+// Values may use the substitution variables $user_id, $node_id, $now.
+message RowFilter { string form_id = 1; RecordFilter filter = 2; }
+
+message Role {
+  string role_id = 1;
+  string name = 2;
+  repeated Grant grants = 3;
+  repeated RowFilter row_filters = 4;
+  bool builtin = 5;                 // superadmin, admin, member
+}
+
+// Build spec 10.4: accepted only if signed by a superadmin and within the agent's role scope.
+message BypassToken {
+  string scope = 1;
+  Action action = 2;
+  bytes agent_id = 3;
+  bytes issued_by = 4;
+  int64 expires_at = 5;
+  bytes sig = 6;
+}
+
+message CreateUserRequest { RequestHeader header = 1; string username = 2; UserKind kind = 3; repeated string roles = 4; uint32 auth_ttl_seconds = 5; }
+message CreateUserResponse { User user = 1; }
+
+message ListUsersRequest { RequestHeader header = 1; }
+message ListUsersResponse { repeated User users = 1; }
+
+message RevokeUserRequest { RequestHeader header = 1; bytes user_id = 2; string reason = 3; }
+message RevokeUserResponse { User user = 1; repeated bytes recalled_lease_ids = 2; }
+
+message CreateEnrolmentRequest { RequestHeader header = 1; bytes user_id = 2; uint32 ttl_seconds = 3; }
+message CreateEnrolmentResponse { string token = 1; int64 expires_at = 2; }   // base64url EnrolmentToken
+
+message CreateRoleRequest { RequestHeader header = 1; Role role = 2; }
+message CreateRoleResponse { Role role = 1; }
+
+message UpdateRoleRequest { RequestHeader header = 1; Role role = 2; }
+message UpdateRoleResponse { Role role = 1; }
+
+message ListRolesRequest { RequestHeader header = 1; }
+message ListRolesResponse { repeated Role roles = 1; }
+
+message AssignRoleRequest { RequestHeader header = 1; bytes user_id = 2; string role_id = 3; bool remove = 4; }
+message AssignRoleResponse { User user = 1; }
+
+message IssueBypassTokenRequest { RequestHeader header = 1; bytes agent_id = 2; string scope = 3; Action action = 4; int64 expires_at = 5; }
+message IssueBypassTokenResponse { BypassToken token = 1; }

@@ -1,0 +1,42 @@
+// Hook and script methods (build spec 11.1, Part 9).
+syntax = "proto3";
+package kosh.rpc.v1;
+
+import "kosh/rpc/v1/common.proto";
+import "kosh/schema/v1/form.proto";
+import "kosh/schema/v1/script.proto";
+
+message ListHooksRequest { RequestHeader header = 1; string form_id = 2; }
+message ListHooksResponse { repeated kosh.schema.v1.HookBinding hooks = 1; }
+
+message BindHookRequest { RequestHeader header = 1; string form_id = 2; kosh.schema.v1.HookBinding binding = 3; }
+message BindHookResponse { string commit_sha = 1; }
+
+message UnbindHookRequest { RequestHeader header = 1; string form_id = 2; kosh.schema.v1.HookEvent event = 3; string script_path = 4; }
+message UnbindHookResponse { string commit_sha = 1; }
+
+message ListOrgScriptsRequest { RequestHeader header = 1; }
+message ListOrgScriptsResponse { repeated kosh.schema.v1.OrgScriptDefinition scripts = 1; }
+
+message UpsertOrgScriptRequest { RequestHeader header = 1; kosh.schema.v1.OrgScriptDefinition script = 2; string source = 3; string message = 4; }
+message UpsertOrgScriptResponse { string commit_sha = 1; repeated Diagnostic diagnostics = 2; }
+
+// Org scripts export run(input: Json): Json. Input and output are JSON text.
+message RunOrgScriptRequest { RequestHeader header = 1; string script_id = 2; string input_json = 3; }
+message RunOrgScriptResponse { string output_json = 1; int64 duration_ms = 2; repeated string log = 3; }
+
+// Used by editors on every keystroke pause.
+message CompileCheckRequest { RequestHeader header = 1; string path = 2; string source = 3; }
+message CompileCheckResponse { repeated Diagnostic diagnostics = 1; bool ok = 2; }
+
+message ScriptRun {
+  string script_id = 1;
+  int64 started_at = 2;
+  int64 duration_ms = 3;
+  string trigger = 4;
+  bool ok = 5;
+  KoshError error = 6;
+}
+// M9.
+message ListScriptRunsRequest { RequestHeader header = 1; string script_id = 2; uint32 limit = 3; }
+message ListScriptRunsResponse { repeated ScriptRun runs = 1; }

@@ -1,0 +1,12 @@
+.aider*
+
+# Rust
+/target/
+
+# Frontend
+node_modules/
+web/packages/*/dist/
+web/apps/*/dist/
+
+# Local node data (kosh org create writes here by default)
+/data/

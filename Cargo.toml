@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kosh-proto",
+    "crates/kosh-ids",
+    "crates/kosh-store",
+    "crates/kosh-schema",
+    "crates/kosh-git",
+    "crates/kosh-hooks",
+    "crates/kosh-wasm",
+    "crates/kosh-acl",
+    "crates/kosh-domain",
+    "crates/kosh-rpc",
+    "crates/kosh-transport",
+    "crates/kosh-repl",
+    "crates/kosh-ui-build",
+    "crates/kosh-node",
+    "crates/kosh-cli",
+    "crates/kosh-ffi",
+    "tests/e2e",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+rust-version = "1.98"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,20 @@
+[package]
+name = "kosh-proto"
+description = "Kosh wire contracts and metaschema, generated from /proto."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+prost = "0.14.4"
+prost-reflect = { version = "0.16.5", features = ["derive", "text-format"] }
+prost-types = "0.14.4"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+prost-build = "0.14.4"
+prost-reflect-build = "0.16.1"

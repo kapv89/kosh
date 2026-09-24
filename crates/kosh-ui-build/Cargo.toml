@@ -1,0 +1,13 @@
+[package]
+name = "kosh-ui-build"
+description = "swc pipeline for TSX: banned-globals lint, bundle to CJS, vendor bundling (Part 14.2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

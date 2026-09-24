@@ -1,0 +1,14 @@
+{
+  "name": "@kosh/koshcharts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "KoshCharts components (build spec 14.4). Filled in by M5.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  }
+}

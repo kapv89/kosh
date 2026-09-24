@@ -1,0 +1,13 @@
+[package]
+name = "kosh-acl"
+description = "Users, roles, permissions, row filters, enrolment tokens (Part 10)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

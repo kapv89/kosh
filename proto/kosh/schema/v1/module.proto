@@ -1,0 +1,9 @@
+// Modules (build spec 5.3). Stored as modules/<module_id>.textproto.
+syntax = "proto3";
+package kosh.schema.v1;
+
+message ModuleDefinition {
+  string module_id = 1;
+  string name = 2;
+  string description = 3;
+}

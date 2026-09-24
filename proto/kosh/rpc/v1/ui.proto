@@ -1,0 +1,25 @@
+// UI compile methods (build spec 11.1, Part 14).
+syntax = "proto3";
+package kosh.rpc.v1;
+
+import "kosh/rpc/v1/common.proto";
+
+// The server compiles from `main`.
+message CompileUIRequest { RequestHeader header = 1; string entry = 2; }
+message CompileUIResponse { string bundle_sha = 1; repeated Diagnostic diagnostics = 2; }
+
+message GetUIBundleRequest { RequestHeader header = 1; string sha = 2; }
+message GetUIBundleResponse { string bundle = 1; string sha = 2; }
+
+// For the live-edit loop; never committed.
+message CompileUIPreviewRequest { RequestHeader header = 1; map<string, string> files = 2; string entry = 3; }
+message CompileUIPreviewResponse { string bundle = 1; repeated Diagnostic diagnostics = 2; }
+
+message VendoredPackage { string package = 1; string version = 2; string path = 3; string sha = 4; }
+
+message ListVendoredRequest { RequestHeader header = 1; }
+message ListVendoredResponse { repeated VendoredPackage packages = 1; }
+
+// M9. Primary only, admin only; fetched through kosh.network's allow-list.
+message RegisterVendorRequest { RequestHeader header = 1; string package = 2; string version = 3; }
+message RegisterVendorResponse { VendoredPackage package = 1; string commit_sha = 2; }

@@ -1,0 +1,13 @@
+[package]
+name = "kosh-store"
+description = "Per-tenant SQLite: open, system tables, form tables, the transaction coordinator (Part 6)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

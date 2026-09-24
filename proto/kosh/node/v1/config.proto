@@ -1,0 +1,59 @@
+// Node configuration, kosh.textproto at the tenant repo root (build spec 12.5).
+syntax = "proto3";
+package kosh.node.v1;
+
+enum NodeRole {
+  NODE_ROLE_UNSPECIFIED = 0;
+  PRIMARY = 1;
+  WORKER = 2;
+  REPLICA = 3;
+}
+
+// Tried in strict privacy order, 1 → 4 (build spec 12.3).
+enum TransportMode {
+  TRANSPORT_MODE_UNSPECIFIED = 0;
+  LOCAL_P2P = 1;       // LAN or tether; mDNS + directed UDP fallback
+  BLE = 2;             // L2CAP, GATT fallback
+  LOCAL_TUNNEL = 3;    // intranet tunnel server
+  PUBLIC_TUNNEL = 4;   // public blind relay holding no keys; can be disabled or compiled out
+}
+
+message NodeConfig {
+  string org_id = 1;
+  string node_id = 2;
+  NodeRole role = 3;
+  repeated TransportMode permitted_modes = 4;
+  repeated string replication_targets = 5;   // replica node ids (primary only)
+  LeasePolicy lease_policy = 6;
+  MigrationPolicy migration_policy = 7;
+  AckPolicy ack_policy = 8;                   // quorum for op durability
+  uint32 trash_ttl_seconds = 9;              // default 30 days
+  HookLimits hook_limits = 10;
+}
+
+message LeasePolicy {
+  uint32 default_ttl_seconds = 1;            // default 72 h
+  bool fail_closed_on_network_loss = 2;
+}
+
+// KOSH-OPEN(#16): migration quorum defaults (100 % of workers seen in 7 days; all replicas) are
+// proposed, not confirmed.
+message MigrationPolicy {
+  double quorum_fraction = 1;                // of active workers seen within the eviction window
+  uint32 eviction_window_seconds = 2;        // default 7 days
+}
+
+message AckPolicy {
+  uint32 quorum = 1;                         // replica ACKs needed to mark an op quorum-confirmed; default 1
+}
+
+message HookLimits {
+  uint32 wall_clock_ms = 1;                  // default 2 000; org-configurable up to 30 000
+  uint32 memory_mb = 2;                      // default 64
+  uint32 recursion_limit = 3;                // default 512
+  uint32 max_queries = 4;                    // default 100
+  uint32 max_mutations = 5;                  // default 1 000
+  uint64 wasm_fuel = 6;                      // default 1e9
+  uint32 script_wall_clock_ms = 7;           // ad-hoc org scripts; default 60 000
+  uint32 script_memory_mb = 8;               // ad-hoc org scripts; default 256
+}
