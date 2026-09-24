@@ -1,6 +1,8 @@
 //! Hooks and org scripts in Boa, with the capability-limited host bridge (build spec Part 9).
 //!
-//! Filled in by M3.
+pub mod compile;
+pub mod runtime;
+pub mod value;
 
 /// Whether `kosh.db.mutate` calls made by a hook fire the target form's own hooks.
 ///

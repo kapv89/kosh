@@ -8,6 +8,10 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+boa_engine = "0.22.0"
+serde_json = "1.0.151"
+swc_core = { version = "80.0.1", features = ["common", "ecma_ast", "ecma_parser", "ecma_parser_typescript", "ecma_codegen", "ecma_visit", "ecma_transforms", "ecma_transforms_typescript", "ecma_utils"] }
+thiserror = "2.0.21"
 
 [lints]
 workspace = true

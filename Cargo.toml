@@ -19,6 +19,7 @@ members = [
     "crates/kosh-ffi",
     "tests/e2e",
 ]
+exclude = ["tests/fixtures/wasm/telemetry_envelope"]
 
 [workspace.package]
 version = "0.1.0"

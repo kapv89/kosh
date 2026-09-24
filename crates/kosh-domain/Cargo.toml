@@ -10,13 +10,17 @@ rust-version.workspace = true
 [dependencies]
 blake2 = "0.11.0"
 kosh-git = { version = "0.1.0", path = "../kosh-git" }
+kosh-hooks = { version = "0.1.0", path = "../kosh-hooks" }
 kosh-ids = { version = "0.1.0", path = "../kosh-ids" }
 kosh-proto = { version = "0.1.0", path = "../kosh-proto" }
 kosh-schema = { version = "0.1.0", path = "../kosh-schema" }
 kosh-store = { version = "0.1.0", path = "../kosh-store" }
+kosh-wasm = { version = "0.1.0", path = "../kosh-wasm" }
 regex = "1.13.1"
 rusqlite = "0.40.2"
+serde_json = "1.0.151"
 thiserror = "2.0.21"
+tracing = "0.1.44"
 
 [lints]
 workspace = true
@@ -25,3 +29,4 @@ workspace = true
 git2 = { version = "0.21.0", default-features = false }
 proptest = "1.11.0"
 tempfile = "3.27.0"
+wat = "1.259.0"

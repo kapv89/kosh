@@ -379,6 +379,7 @@ pub fn generate(org: &Org, actor: &Actor, text: &str) -> Result<Generated, Domai
             |p| org.repo.file_exists(None, p),
         )
         .map_err(DomainError::InvalidSchema)?;
+        crate::hooks::check_bindings(org, &new)?;
         precheck(tx, &applied.form, &new)?;
 
         let seq = next_seq(tx)?;

@@ -10,10 +10,12 @@ pub mod agent;
 pub mod commit;
 pub mod error;
 pub mod form;
+pub mod hooks;
 pub mod migration;
 pub mod org;
 pub mod record;
 pub mod repo;
+pub mod scripts;
 
 pub use actor::Actor;
 pub use error::{DomainError, FieldError};

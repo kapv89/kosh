@@ -4,14 +4,18 @@
 
 use kosh_ids::Uuid7;
 use kosh_proto::rpc::v1::RecordFilter;
-use kosh_proto::schema::v1::{FieldType, FormDefinition, StatusNode};
+use kosh_proto::schema::v1::{FieldType, FormDefinition, HookEvent, StatusNode};
 use kosh_schema::values::{check_value, parse_literal, FieldValue};
 use kosh_store::{
     records::{self, unique_conflict},
     DataStateName, StoredRecord, SystemColumns, Tx,
 };
 
-use crate::{audit, authorize, now_ms, Action, Actor, DomainError, FieldError, Org};
+use crate::{
+    audit, authorize,
+    hooks::{fire, Firing},
+    now_ms, Action, Actor, DomainError, FieldError, Org,
+};
 
 /// A requested change to one field.
 #[derive(Debug, Clone)]
@@ -151,6 +155,14 @@ fn finish(errors: Vec<FieldError>) -> Result<(), DomainError> {
     }
 }
 
+/// Whether an operation fires its form's hooks. Writes staged by a hook through `kosh.db.mutate`
+/// do not (open decision #4: no cascade).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hooks {
+    Fire,
+    Skip,
+}
+
 /// Creates a record. On the primary it is `uploaded` from the start and owned by the primary; on a
 /// worker it would be a local `draft` (M7). New records enter the graph's initial status.
 pub fn create(
@@ -159,71 +171,115 @@ pub fn create(
     form_id: &str,
     values: &[(String, Change)],
 ) -> Result<StoredRecord, DomainError> {
+    org.store
+        .write(|tx| create_in(tx, org, actor, form_id, values, Hooks::Fire))
+}
+
+/// `create` inside an existing transaction.
+pub fn create_in(
+    tx: &Tx<'_>,
+    org: &Org,
+    actor: &Actor,
+    form_id: &str,
+    values: &[(String, Change)],
+    hooks: Hooks,
+) -> Result<StoredRecord, DomainError> {
     let primary = org.primary_node()?;
-    org.store.write(|tx| {
-        let (form, schema_commit) = load_form(tx, form_id)?;
-        authorize(tx, actor, Action::Create, form_id)?;
-        let initial = form
-            .status_graph
-            .as_ref()
-            .map(|g| g.initial_status_id.clone())
-            .unwrap_or_default();
+    let (form, schema_commit) = load_form(tx, form_id)?;
+    authorize(tx, actor, Action::Create, form_id)?;
+    let initial = form
+        .status_graph
+        .as_ref()
+        .map(|g| g.initial_status_id.clone())
+        .unwrap_or_default();
 
-        let mut errors = Vec::new();
-        let mut fields: Vec<(String, FieldValue)> = form
-            .fields
-            .iter()
-            .map(|f| {
-                let v = if f.default_value.is_empty() {
-                    FieldValue::Null
-                } else {
-                    parse_literal(f, &f.default_value).unwrap_or(FieldValue::Null)
-                };
-                (f.field_id.clone(), v)
-            })
-            .collect();
-        merge(&form, &mut fields, values, &mut errors);
+    let mut errors = Vec::new();
+    let mut fields: Vec<(String, FieldValue)> = form
+        .fields
+        .iter()
+        .map(|f| {
+            let v = if f.default_value.is_empty() {
+                FieldValue::Null
+            } else {
+                parse_literal(f, &f.default_value).unwrap_or(FieldValue::Null)
+            };
+            (f.field_id.clone(), v)
+        })
+        .collect();
+    merge(&form, &mut fields, values, &mut errors);
 
-        let now = now_ms();
-        let mut r = StoredRecord {
-            sys: SystemColumns {
-                id: Uuid7::new(),
-                status: initial.clone(),
-                data_state: DataStateName::Uploaded,
-                owner_node: primary,
-                lease_id: None,
-                origin_node: actor.node_id,
-                created_by: actor.user_id,
-                updated_by: actor.user_id,
-                created_at: now,
-                updated_at: now,
-                uploaded_at: Some(now),
-                discarded_at: None,
-                ttl_expires_at: None,
-                rev: 1,
-                schema_commit,
-                hash: [0; 32],
-            },
-            fields,
-        };
-        validate_fields(tx, &form, &r, &mut errors)?;
-        required_for_status(&form, &initial, &r, &mut errors);
-        finish(errors)?;
-        // BEFORE_RECORD_CREATE hooks run here (M3).
-        r.sys.hash = r.compute_hash();
-        records::insert(tx.conn(), &form, &r)?;
-        // ON_RECORD_COMMIT hooks run here (M3).
-        audit(
+    let now = now_ms();
+    let mut r = StoredRecord {
+        sys: SystemColumns {
+            id: Uuid7::new(),
+            status: initial.clone(),
+            data_state: DataStateName::Uploaded,
+            owner_node: primary,
+            lease_id: None,
+            origin_node: actor.node_id,
+            created_by: actor.user_id,
+            updated_by: actor.user_id,
+            created_at: now,
+            updated_at: now,
+            uploaded_at: Some(now),
+            discarded_at: None,
+            ttl_expires_at: None,
+            rev: 1,
+            schema_commit,
+            hash: [0; 32],
+        },
+        fields,
+    };
+    validate_fields(tx, &form, &r, &mut errors)?;
+    required_for_status(&form, &initial, &r, &mut errors);
+    finish(errors)?;
+    r.sys.hash = r.compute_hash();
+    if hooks == Hooks::Fire {
+        fire(
             tx,
+            org,
             actor,
-            "record.create",
-            Some(form_id),
-            Some(&r.sys.id),
-            "{}",
+            &form,
+            Firing {
+                event: HookEvent::BeforeRecordCreate,
+                record: &r,
+                previous: None,
+                from_status: None,
+                to_status: Some(&initial),
+            },
         )?;
-        // The mutating op is appended to _ops here on a primary (M8).
-        Ok(r)
-    })
+    }
+    records::insert(tx.conn(), &form, &r)?;
+    if hooks == Hooks::Fire {
+        fire(
+            tx,
+            org,
+            actor,
+            &form,
+            Firing {
+                event: HookEvent::OnRecordCommit,
+                record: &r,
+                previous: None,
+                from_status: None,
+                to_status: Some(&initial),
+            },
+        )?;
+    }
+    audit(
+        tx,
+        actor,
+        "record.create",
+        Some(form_id),
+        Some(&r.sys.id),
+        "{}",
+    )?;
+    // The mutating op is appended to _ops here on a primary (M8).
+    reload(tx, &form, &r.sys.id)
+}
+
+/// The row as committed so far in this transaction, since an after-hook may have changed it.
+fn reload(tx: &Tx<'_>, form: &FormDefinition, id: &Uuid7) -> Result<StoredRecord, DomainError> {
+    load_record(tx, form, id)
 }
 
 fn load_record(
@@ -297,44 +353,97 @@ pub fn update(
     expected_rev: Option<i64>,
 ) -> Result<StoredRecord, DomainError> {
     org.store.write(|tx| {
-        let (form, schema_commit) = load_form(tx, form_id)?;
-        authorize(tx, actor, Action::Update, form_id)?;
-        let before = load_record(tx, &form, id)?;
-        check_rev(&before, expected_rev)?;
-        check_writable(&before)?;
+        update_in(
+            tx,
+            org,
+            actor,
+            form_id,
+            id,
+            changes,
+            expected_rev,
+            Hooks::Fire,
+        )
+    })
+}
 
-        let mut errors = Vec::new();
-        let mut r = before.clone();
-        merge(&form, &mut r.fields, changes, &mut errors);
-        if before.sys.uploaded_at.is_some() {
-            for def in form.fields.iter().filter(|f| f.is_immutable) {
-                if r.field(&def.field_id) != before.field(&def.field_id) {
-                    errors.push(FieldError {
-                        field_id: def.field_id.clone(),
-                        reason: "is immutable after first upload".into(),
-                    });
-                }
+/// `update` inside an existing transaction.
+#[allow(clippy::too_many_arguments)]
+pub fn update_in(
+    tx: &Tx<'_>,
+    org: &Org,
+    actor: &Actor,
+    form_id: &str,
+    id: &Uuid7,
+    changes: &[(String, Change)],
+    expected_rev: Option<i64>,
+    hooks: Hooks,
+) -> Result<StoredRecord, DomainError> {
+    let (form, schema_commit) = load_form(tx, form_id)?;
+    authorize(tx, actor, Action::Update, form_id)?;
+    let before = load_record(tx, &form, id)?;
+    check_rev(&before, expected_rev)?;
+    check_writable(&before)?;
+
+    let mut errors = Vec::new();
+    let mut r = before.clone();
+    merge(&form, &mut r.fields, changes, &mut errors);
+    if before.sys.uploaded_at.is_some() {
+        for def in form.fields.iter().filter(|f| f.is_immutable) {
+            if r.field(&def.field_id) != before.field(&def.field_id) {
+                errors.push(FieldError {
+                    field_id: def.field_id.clone(),
+                    reason: "is immutable after first upload".into(),
+                });
             }
         }
-        validate_fields(tx, &form, &r, &mut errors)?;
-        required_for_status(&form, &r.sys.status, &r, &mut errors);
-        finish(errors)?;
-        // BEFORE_RECORD_UPDATE hooks run here (M3).
-        let now = now_ms();
-        r.sys.rev += 1;
-        r.sys.updated_at = now;
-        r.sys.updated_by = actor.user_id;
-        r.sys.schema_commit = schema_commit;
-        r.sys.hash = r.compute_hash();
-        records::update(tx.conn(), &form, &r)?;
-        // ON_RECORD_COMMIT hooks run here (M3).
-        audit(tx, actor, "record.update", Some(form_id), Some(id), "{}")?;
-        Ok(r)
-    })
+    }
+    validate_fields(tx, &form, &r, &mut errors)?;
+    required_for_status(&form, &r.sys.status, &r, &mut errors);
+    finish(errors)?;
+    let now = now_ms();
+    r.sys.rev += 1;
+    r.sys.updated_at = now;
+    r.sys.updated_by = actor.user_id;
+    r.sys.schema_commit = schema_commit;
+    r.sys.hash = r.compute_hash();
+    if hooks == Hooks::Fire {
+        fire(
+            tx,
+            org,
+            actor,
+            &form,
+            Firing {
+                event: HookEvent::BeforeRecordUpdate,
+                record: &r,
+                previous: Some(&before),
+                from_status: None,
+                to_status: None,
+            },
+        )?;
+    }
+    records::update(tx.conn(), &form, &r)?;
+    if hooks == Hooks::Fire {
+        fire(
+            tx,
+            org,
+            actor,
+            &form,
+            Firing {
+                event: HookEvent::OnRecordCommit,
+                record: &r,
+                previous: Some(&before),
+                from_status: None,
+                to_status: None,
+            },
+        )?;
+    }
+    audit(tx, actor, "record.update", Some(form_id), Some(id), "{}")?;
+    reload(tx, &form, id)
 }
 
 /// Moves a record along one permitted transition of its form's status graph. Transitions not in
 /// the graph are impossible: the row is untouched and the error names what is permitted.
+/// `BEFORE_STATUS_CHANGE` hooks can veto with a message; the whole transition rolls back.
 pub fn transition(
     org: &Org,
     actor: &Actor,
@@ -368,7 +477,6 @@ pub fn transition(
         let mut errors = Vec::new();
         required_for_status(&form, to_status, &before, &mut errors);
         finish(errors)?;
-        // BEFORE_STATUS_CHANGE hooks run here (M3).
         let mut r = before.clone();
         let now = now_ms();
         r.sys.status = to_status.to_owned();
@@ -377,20 +485,27 @@ pub fn transition(
         r.sys.updated_by = actor.user_id;
         r.sys.schema_commit = schema_commit;
         r.sys.hash = r.compute_hash();
+        let from = before.sys.status.clone();
+        let firing = |event| Firing {
+            event,
+            record: &r,
+            previous: Some(&before),
+            from_status: Some(&from),
+            to_status: Some(to_status),
+        };
+        fire(tx, org, actor, &form, firing(HookEvent::BeforeStatusChange))?;
         records::update(tx.conn(), &form, &r)?;
-        // AFTER_STATUS_CHANGE and ON_RECORD_COMMIT hooks run here (M3).
+        fire(tx, org, actor, &form, firing(HookEvent::AfterStatusChange))?;
+        fire(tx, org, actor, &form, firing(HookEvent::OnRecordCommit))?;
         audit(
             tx,
             actor,
             "record.transition",
             Some(form_id),
             Some(id),
-            &format!(
-                "{{\"from\":{:?},\"to\":{:?}}}",
-                before.sys.status, to_status
-            ),
+            &format!("{{\"from\":{from:?},\"to\":{to_status:?}}}"),
         )?;
-        Ok(r)
+        reload(tx, &form, id)
     })
 }
 
@@ -408,7 +523,6 @@ pub fn discard(
         authorize(tx, actor, Action::Delete, form_id)?;
         let before = load_record(tx, &form, id)?;
         check_writable(&before)?;
-        // BEFORE_DISCARD hooks run here (M3).
         let mut r = before.clone();
         let now = now_ms();
         r.sys.data_state = DataStateName::Discarded;
@@ -418,13 +532,14 @@ pub fn discard(
         r.sys.updated_at = now;
         r.sys.updated_by = actor.user_id;
         r.sys.hash = r.compute_hash();
+        fire(tx, org, actor, &form, Firing { event: HookEvent::BeforeDiscard, record: &r, previous: Some(&before), from_status: None, to_status: None })?;
         records::update(tx.conn(), &form, &r)?;
-        tx.conn().execute(
-            "INSERT INTO _trash (form_id, record_id, discarded_at, ttl_expires_at) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite_params(form_id, id, now, now + ttl),
-        ).map_err(kosh_store::StoreError::from)?;
+        tx.conn()
+            .execute("INSERT INTO _trash (form_id, record_id, discarded_at, ttl_expires_at) VALUES (?1, ?2, ?3, ?4)", rusqlite_params(form_id, id, now, now + ttl))
+            .map_err(kosh_store::StoreError::from)?;
+        fire(tx, org, actor, &form, Firing { event: HookEvent::OnRecordCommit, record: &r, previous: Some(&before), from_status: None, to_status: None })?;
         audit(tx, actor, "record.discard", Some(form_id), Some(id), "{}")?;
-        Ok(r)
+        reload(tx, &form, id)
     })
 }
 

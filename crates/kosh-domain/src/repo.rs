@@ -221,3 +221,78 @@ pub fn rollback(
         Ok(out)
     })
 }
+
+/// Commits one file to `main` after validating it by where it goes (build spec 8.2: `main` always
+/// compiles and validates). Forms, migrations and node config have their own flows and are
+/// refused here.
+pub fn write(
+    org: &Org,
+    actor: &Actor,
+    path: &str,
+    content: &[u8],
+    message: &str,
+) -> Result<String, DomainError> {
+    let bad = path.is_empty()
+        || path.starts_with('/')
+        || path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..");
+    if bad {
+        return Err(DomainError::invalid(
+            "path",
+            format!("{path:?} is not a repo path"),
+        ));
+    }
+    if path.starts_with("forms/") || path.starts_with("migrations/") || path == "kosh.textproto" {
+        return Err(DomainError::invalid(
+            "path",
+            format!("{path} is written by `form apply`, `migrate` or node config, not directly"),
+        ));
+    }
+    let is_ts = path.ends_with(".ts");
+    if is_ts && (path.starts_with("hooks/") || path.starts_with("scripts/")) {
+        kosh_hooks::compile::compile(path, &String::from_utf8_lossy(content)).map_err(|d| {
+            DomainError::CompileFailed {
+                path: path.to_owned(),
+                diagnostics: d,
+            }
+        })?;
+    } else if path.starts_with("scripts/") && path.ends_with(".textproto") {
+        let def: kosh_proto::schema::v1::OrgScriptDefinition =
+            textproto::parse(&String::from_utf8_lossy(content))?;
+        kosh_ids::validate_module_id(&def.script_id)
+            .map_err(|e| DomainError::invalid("script_id", e.to_string()))?;
+        if path != format!("scripts/{}.textproto", def.script_id) {
+            return Err(DomainError::invalid(
+                "path",
+                format!(
+                    "script {} must live at scripts/{}.textproto",
+                    def.script_id, def.script_id
+                ),
+            ));
+        }
+        if !org.repo.file_exists(None, &def.script_path) {
+            return Err(DomainError::NotFound(format!(
+                "script source {}; commit it first",
+                def.script_path
+            )));
+        }
+    } else if path.starts_with("wasm/") && !path.ends_with(".wasm") {
+        return Err(DomainError::invalid(
+            "path",
+            "wasm/ holds .wasm modules only",
+        ));
+    }
+    with_commit(org, |tx, c| {
+        let sha = c.commit(tx, actor, message, &[(path, Some(content))])?;
+        audit(
+            tx,
+            actor,
+            "repo.write",
+            None,
+            None,
+            &format!("{{\"path\":{path:?},\"commit\":\"{sha}\"}}"),
+        )?;
+        Ok(sha)
+    })
+}

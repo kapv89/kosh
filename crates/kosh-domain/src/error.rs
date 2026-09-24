@@ -54,6 +54,22 @@ pub enum DomainError {
         pending: Vec<kosh_ids::NodeId>,
     },
 
+    /// A hook refused: `kosh.fail`, or an uncaught exception. The message is user-facing.
+    #[error("RejectedByHook: {0}")]
+    RejectedByHook(String),
+
+    #[error("HookLimitExceeded: {0}")]
+    HookLimitExceeded(String),
+
+    #[error("WasmFailed: {0}")]
+    WasmFailed(String),
+
+    #[error("CompileFailed: {path}: {}", diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; "))]
+    CompileFailed {
+        path: String,
+        diagnostics: Vec<kosh_hooks::compile::Diagnostic>,
+    },
+
     #[error("Internal: {0}")]
     Internal(String),
 }
@@ -70,6 +86,10 @@ impl DomainError {
             Self::PermissionDenied { .. } => ErrorCode::PermissionDenied,
             Self::Refused { .. } => ErrorCode::Conflict,
             Self::MigrationPending { .. } => ErrorCode::MigrationPending,
+            Self::RejectedByHook(_) => ErrorCode::RejectedByHook,
+            Self::HookLimitExceeded(_) => ErrorCode::HookLimitExceeded,
+            Self::WasmFailed(_) => ErrorCode::WasmFailed,
+            Self::CompileFailed { .. } => ErrorCode::CompileFailed,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }

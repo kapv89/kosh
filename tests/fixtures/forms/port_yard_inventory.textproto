@@ -1,0 +1,25 @@
+# Containers standing in the Mundra port yard.
+form_id: "port_yard_inventory"
+name: "Port Yard Inventory"
+module_id: "freight_core"
+
+fields {
+  field_id: "container_id"
+  label: "Container ID"
+  field_type: STRING
+  is_required: true
+  is_unique: true
+}
+fields {
+  field_id: "status"
+  label: "Yard status"
+  field_type: ENUM
+  enum_spec { values: ["IN_YARD", "DISCHARGED"] }
+  default_value: "IN_YARD"
+}
+
+status_graph {
+  initial_status_id: "in_yard"
+  statuses { status_id: "in_yard" label: "In Yard" permitted_transitions: ["released"] }
+  statuses { status_id: "released" label: "Released" is_terminal: true }
+}

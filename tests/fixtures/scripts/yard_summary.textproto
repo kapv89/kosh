@@ -1,0 +1,5 @@
+script_id: "yard_summary"
+script_path: "scripts/yard_summary.ts"
+description: "Counts yard inventory and samples containers for inspection."
+triggers { ad_hoc: true }
+enabled: true

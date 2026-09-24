@@ -1,0 +1,25 @@
+# A Mundra → Sanand linehaul trip. Gate-out is guarded by validate_gate_out.ts; delivery by the
+# wasm telemetry envelope check.
+form_id: "linehaul_trip_gj"
+name: "Linehaul Trip (Gujarat)"
+module_id: "freight_core"
+
+fields { field_id: "trip_ref" label: "Trip reference" field_type: STRING is_required: true is_unique: true }
+fields { field_id: "e_way_bill_id" label: "E-Way Bill ID" field_type: STRING }
+fields {
+  field_id: "linked_inventory_id"
+  label: "Yard inventory"
+  field_type: REFERENCE
+  reference { form_id: "port_yard_inventory" }
+}
+fields { field_id: "reefer_telemetry" label: "Reefer telemetry" field_type: BLOB }
+
+status_graph {
+  initial_status_id: "loading"
+  statuses { status_id: "loading" label: "Loading" permitted_transitions: ["gated_out"] }
+  statuses { status_id: "gated_out" label: "Gated Out" permitted_transitions: ["delivered"] }
+  statuses { status_id: "delivered" label: "Delivered" is_terminal: true }
+}
+
+hooks { event: BEFORE_STATUS_CHANGE script_path: "hooks/validate_gate_out.ts" order: 1 enabled: true }
+hooks { event: BEFORE_STATUS_CHANGE script_path: "hooks/verify_telemetry.ts" order: 2 enabled: true }

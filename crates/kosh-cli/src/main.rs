@@ -7,8 +7,8 @@ use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
 use kosh_domain::{
-    form, migration, migration::SingleNodePolicy, record, record::Change, repo, Actor, DomainError,
-    Org,
+    form, migration, migration::SingleNodePolicy, record, record::Change, repo, scripts, Actor,
+    DomainError, Org,
 };
 use kosh_ids::Uuid7;
 use kosh_proto::rpc::v1::{DataState, Op, OrderBy, Predicate, RecordFilter};
@@ -44,6 +44,21 @@ enum Command {
     /// The org's git repository: history and single-step rollback.
     #[command(subcommand)]
     Repo(RepoCmd),
+    /// Org scripts.
+    #[command(subcommand)]
+    Script(ScriptCmd),
+}
+
+#[derive(Subcommand)]
+enum ScriptCmd {
+    /// Run an org script ad hoc. Its input and output are JSON.
+    Run {
+        #[arg(long)]
+        org: String,
+        script_id: String,
+        #[arg(long, default_value = "{}")]
+        input: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -80,6 +95,17 @@ enum RepoCmd {
         path: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+    },
+    /// Commit one file (a hook, an org script, a wasm module) after validating it.
+    Write {
+        #[arg(long)]
+        org: String,
+        /// Path inside the repo, e.g. hooks/validate_gate_out.ts.
+        path: String,
+        /// Local file to read.
+        file: PathBuf,
+        #[arg(long, short)]
+        message: Option<String>,
     },
     /// Roll git and the applied schema back to a commit, together, or refuse with the reason.
     Rollback {
@@ -128,6 +154,9 @@ enum RecordCmd {
         /// field=value, repeatable. Values are literals in the field's type.
         #[arg(long = "set", value_name = "FIELD=VALUE")]
         set: Vec<String>,
+        /// field=path: the file's bytes become the value of a BLOB field. Repeatable.
+        #[arg(long = "set-file", value_name = "FIELD=PATH")]
+        set_file: Vec<String>,
     },
     Get {
         #[arg(long)]
@@ -169,6 +198,8 @@ enum RecordCmd {
         id: String,
         #[arg(long = "set", value_name = "FIELD=VALUE")]
         set: Vec<String>,
+        #[arg(long = "set-file", value_name = "FIELD=PATH")]
+        set_file: Vec<String>,
         /// Set a field to null, repeatable.
         #[arg(long)]
         unset: Vec<String>,
@@ -365,6 +396,36 @@ fn run(cli: Cli) -> Result<(), DomainError> {
                 .collect();
             print(&Value::Array(log));
         }
+        Command::Repo(RepoCmd::Write {
+            org,
+            path,
+            file,
+            message,
+        }) => {
+            let org = Org::open(data, &org)?;
+            let bytes = std::fs::read(&file)?;
+            let sha = repo::write(
+                &org,
+                &dev,
+                &path,
+                &bytes,
+                message.as_deref().unwrap_or(&format!("write {path}")),
+            )?;
+            print(&json!({ "path": path, "commit": sha }));
+        }
+        Command::Script(ScriptCmd::Run {
+            org,
+            script_id,
+            input,
+        }) => {
+            let org = Org::open(data, &org)?;
+            let input: Value = serde_json::from_str(&input)
+                .map_err(|e| DomainError::invalid("input", format!("not JSON: {e}")))?;
+            let run = scripts::run(&org, &dev, &script_id, &input)?;
+            print(
+                &json!({ "output": run.output, "log": run.logs, "duration_ms": run.duration_ms as u64 }),
+            );
+        }
         Command::Repo(RepoCmd::Rollback {
             org,
             sha,
@@ -385,16 +446,26 @@ fn run(cli: Cli) -> Result<(), DomainError> {
 }
 
 fn record_cmd(data: &std::path::Path, dev: &Actor, cmd: RecordCmd) -> Result<(), DomainError> {
-    let set_changes = |set: &[String]| -> Result<Vec<(String, Change)>, DomainError> {
-        Ok(pairs(set)?
-            .into_iter()
-            .map(|(k, v)| (k, Change::Set(FieldValue::Text(v))))
-            .collect())
-    };
+    let set_changes =
+        |set: &[String], files: &[String]| -> Result<Vec<(String, Change)>, DomainError> {
+            let mut out: Vec<(String, Change)> = pairs(set)?
+                .into_iter()
+                .map(|(k, v)| (k, Change::Set(FieldValue::Text(v))))
+                .collect();
+            for (k, path) in pairs(files)? {
+                out.push((k, Change::Set(FieldValue::Bytes(std::fs::read(&path)?))));
+            }
+            Ok(out)
+        };
     match cmd {
-        RecordCmd::Create { org, form, set } => {
+        RecordCmd::Create {
+            org,
+            form,
+            set,
+            set_file,
+        } => {
             let org = Org::open(data, &org)?;
-            let r = record::create(&org, dev, &form, &set_changes(&set)?)?;
+            let r = record::create(&org, dev, &form, &set_changes(&set, &set_file)?)?;
             print(&record_json(&applied_form(&org, &form)?, &r));
         }
         RecordCmd::Get { org, form, id } => {
@@ -464,11 +535,12 @@ fn record_cmd(data: &std::path::Path, dev: &Actor, cmd: RecordCmd) -> Result<(),
             form,
             id,
             set,
+            set_file,
             unset,
             expected_rev,
         } => {
             let org = Org::open(data, &org)?;
-            let mut changes = set_changes(&set)?;
+            let mut changes = set_changes(&set, &set_file)?;
             changes.extend(unset.into_iter().map(|k| (k, Change::Unset)));
             let r = record::update(&org, dev, &form, &record_id(&id)?, &changes, expected_rev)?;
             print(&record_json(&applied_form(&org, &form)?, &r));

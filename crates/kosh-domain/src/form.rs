@@ -38,6 +38,7 @@ pub fn apply(org: &Org, actor: &Actor, text: &str) -> Result<Applied, DomainErro
             |path| org.repo.file_exists(None, path),
         )
         .map_err(DomainError::InvalidSchema)?;
+        crate::hooks::check_bindings(org, &form)?;
         tx.exec_ddl(&ddl::create_table(&form))?;
         let path = format!("forms/{}.textproto", form.form_id);
         let sha = c.commit(
