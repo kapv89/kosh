@@ -28,6 +28,16 @@ pub enum GitError {
     NotFound(String),
 }
 
+/// One commit, as `kosh repo log` shows it.
+#[derive(Debug, Clone)]
+pub struct CommitInfo {
+    pub sha: String,
+    pub author: String,
+    pub message: String,
+    pub at_ms: i64,
+    pub paths: Vec<String>,
+}
+
 /// Who a commit is attributed to (non-negotiable #8).
 #[derive(Debug, Clone)]
 pub struct Author {
@@ -87,6 +97,18 @@ impl TenantRepo {
         message: &str,
         files: &[(&str, &[u8])],
     ) -> Result<String, GitError> {
+        let changes: Vec<(&str, Option<&[u8]>)> =
+            files.iter().map(|(p, b)| (*p, Some(*b))).collect();
+        self.commit_changes(author, message, &changes)
+    }
+
+    /// One atomic multi-file commit on `main`: `Some(bytes)` writes a path, `None` deletes it.
+    pub fn commit_changes(
+        &self,
+        author: &Author,
+        message: &str,
+        changes: &[(&str, Option<&[u8]>)],
+    ) -> Result<String, GitError> {
         let sig = Signature::now(&author.name, &author.email)?;
         let parent = self
             .repo
@@ -94,20 +116,25 @@ impl TenantRepo {
             .ok()
             .map(|id| self.repo.find_commit(id))
             .transpose()?;
-        let base = parent.as_ref().map(|c| c.tree()).transpose()?;
-        let mut builder = git2::build::TreeUpdateBuilder::new();
-        for (path, bytes) in files {
-            let blob = self.repo.blob(bytes)?;
-            builder.upsert(*path, blob, git2::FileMode::Blob);
-        }
-        let tree_id = match &base {
-            Some(t) => builder.create_updated(&self.repo, t)?,
-            None => {
-                let empty = self.repo.treebuilder(None)?.write()?;
-                builder.create_updated(&self.repo, &self.repo.find_tree(empty)?)?
-            }
+        let base = match parent.as_ref() {
+            Some(c) => c.tree()?,
+            None => self.repo.find_tree(self.repo.treebuilder(None)?.write()?)?,
         };
-        let tree = self.repo.find_tree(tree_id)?;
+        let mut builder = git2::build::TreeUpdateBuilder::new();
+        for (path, bytes) in changes {
+            match bytes {
+                Some(b) => {
+                    let blob = self.repo.blob(b)?;
+                    builder.upsert(*path, blob, git2::FileMode::Blob);
+                }
+                None => {
+                    builder.remove(*path);
+                }
+            }
+        }
+        let tree = self
+            .repo
+            .find_tree(builder.create_updated(&self.repo, &base)?)?;
         let parents: Vec<_> = parent.iter().collect();
         let oid = self.repo.commit(
             Some(&format!("refs/heads/{MAIN}")),
@@ -118,6 +145,113 @@ impl TenantRepo {
             &parents,
         )?;
         Ok(oid.to_string())
+    }
+
+    /// A new commit on `main` whose tree equals `sha`'s tree. History is never rewritten.
+    pub fn revert_to(&self, sha: &str, author: &Author, message: &str) -> Result<String, GitError> {
+        let sig = Signature::now(&author.name, &author.email)?;
+        let target = self.repo.find_commit(Oid::from_str(sha)?)?;
+        let head = self
+            .repo
+            .find_commit(self.repo.refname_to_id(&format!("refs/heads/{MAIN}"))?)?;
+        let oid = self.repo.commit(
+            Some(&format!("refs/heads/{MAIN}")),
+            &sig,
+            &sig,
+            message,
+            &target.tree()?,
+            &[&head],
+        )?;
+        Ok(oid.to_string())
+    }
+
+    /// Moves `main` back to `sha`. Used only as compensation when the database half of an
+    /// operation fails after its commit was written, so that git and SQLite never disagree.
+    pub fn reset_main(&self, sha: &str) -> Result<(), GitError> {
+        self.repo.reference(
+            &format!("refs/heads/{MAIN}"),
+            Oid::from_str(sha)?,
+            true,
+            "kosh: compensate failed transaction",
+        )?;
+        Ok(())
+    }
+
+    /// Whether `sha` names a commit in this repo.
+    pub fn has_commit(&self, sha: &str) -> bool {
+        Oid::from_str(sha)
+            .ok()
+            .and_then(|o| self.repo.find_commit(o).ok())
+            .is_some()
+    }
+
+    /// File names directly under `dir` at `sha` (or `main`). Empty when the directory is absent.
+    pub fn list_dir(&self, sha: Option<&str>, dir: &str) -> Result<Vec<String>, GitError> {
+        let tree = self.tree_at(sha)?;
+        let Ok(entry) = tree.get_path(Path::new(dir)) else {
+            return Ok(Vec::new());
+        };
+        let sub = self.repo.find_tree(entry.id())?;
+        Ok(sub
+            .iter()
+            .filter_map(|e| e.name().ok().map(str::to_owned))
+            .collect())
+    }
+
+    fn tree_at(&self, sha: Option<&str>) -> Result<git2::Tree<'_>, GitError> {
+        let commit = match sha {
+            Some(s) => self.repo.find_commit(Oid::from_str(s)?)?,
+            None => self
+                .repo
+                .find_commit(self.repo.refname_to_id(&format!("refs/heads/{MAIN}"))?)?,
+        };
+        Ok(commit.tree()?)
+    }
+
+    /// Commits on `main`, newest first, optionally only those touching `path`.
+    pub fn log(&self, path: Option<&str>, limit: usize) -> Result<Vec<CommitInfo>, GitError> {
+        let mut walk = self.repo.revwalk()?;
+        walk.push_ref(&format!("refs/heads/{MAIN}"))?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+        let mut out = Vec::new();
+        for oid in walk {
+            let commit = self.repo.find_commit(oid?)?;
+            let parent_tree = commit.parent(0).ok().map(|p| p.tree()).transpose()?;
+            let diff =
+                self.repo
+                    .diff_tree_to_tree(parent_tree.as_ref(), Some(&commit.tree()?), None)?;
+            let paths: Vec<String> = diff
+                .deltas()
+                .filter_map(|d| {
+                    d.new_file()
+                        .path()
+                        .or(d.old_file().path())
+                        .map(|p| p.to_string_lossy().into_owned())
+                })
+                .collect();
+            if let Some(p) = path {
+                if !paths
+                    .iter()
+                    .any(|x| x == p || x.starts_with(&format!("{p}/")))
+                {
+                    continue;
+                }
+            }
+            let author = commit.author();
+            out.push(CommitInfo {
+                sha: commit.id().to_string(),
+                author: String::from_utf8_lossy(author.name_bytes()).into_owned(),
+                message: String::from_utf8_lossy(commit.message_bytes())
+                    .trim_end()
+                    .to_owned(),
+                at_ms: commit.time().seconds() * 1000,
+                paths,
+            });
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Reads a file at `sha` (or `main` when `None`).
@@ -182,5 +316,31 @@ mod tests {
             "earlier files survive"
         );
         assert!(!repo.file_exists(Some(&first), "forms/a.textproto"));
+
+        let log = repo.log(None, 10).unwrap();
+        assert_eq!(
+            log.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(),
+            ["add form", "init"]
+        );
+        assert_eq!(repo.log(Some("forms"), 10).unwrap().len(), 1);
+        assert_eq!(repo.list_dir(None, "forms").unwrap(), ["a.textproto"]);
+
+        let third = repo.revert_to(&first, &dev(), "rollback").unwrap();
+        assert!(
+            !repo.file_exists(None, "forms/a.textproto"),
+            "tree equals the first commit's"
+        );
+        assert_eq!(
+            repo.log(None, 10).unwrap().len(),
+            3,
+            "history kept, not rewritten"
+        );
+        let del = repo
+            .commit_changes(&dev(), "delete", &[("kosh.textproto", None)])
+            .unwrap();
+        assert!(!repo.file_exists(None, "kosh.textproto"));
+        repo.reset_main(&third).unwrap();
+        assert!(repo.file_exists(None, "kosh.textproto"));
+        assert!(repo.has_commit(&del));
     }
 }

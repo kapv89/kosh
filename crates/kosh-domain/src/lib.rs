@@ -7,10 +7,13 @@
 
 pub mod actor;
 pub mod agent;
+pub mod commit;
 pub mod error;
 pub mod form;
+pub mod migration;
 pub mod org;
 pub mod record;
+pub mod repo;
 
 pub use actor::Actor;
 pub use error::{DomainError, FieldError};

@@ -62,8 +62,11 @@ fn org_create_makes_one_file_and_one_bare_repo_with_node_config() {
 #[test]
 fn form_apply_creates_the_table_with_system_columns_and_type_mapping() {
     let (_dir, org) = org();
-    let applied = form::apply(&org, &Actor::dev(), OCEAN).unwrap();
-    assert_eq!(applied.table, "f_ocean_manifest");
+    let form::Applied::Created { table, .. } = form::apply(&org, &Actor::dev(), OCEAN).unwrap()
+    else {
+        panic!("expected a new form")
+    };
+    assert_eq!(table, "f_ocean_manifest");
 
     let conn = Connection::open(org.store.path()).unwrap();
     let mut stmt = conn.prepare("SELECT name, type, \"notnull\" FROM pragma_table_info('f_ocean_manifest') ORDER BY cid").unwrap();
@@ -123,11 +126,8 @@ fn form_apply_creates_the_table_with_system_columns_and_type_mapping() {
     );
 
     assert!(
-        matches!(
-            form::apply(&org, &Actor::dev(), OCEAN),
-            Err(DomainError::MigrationRequired(_))
-        ),
-        "a second apply is a migration"
+        matches!(form::apply(&org, &Actor::dev(), OCEAN), Err(DomainError::Conflict(m)) if m.contains("unchanged")),
+        "re-applying an unchanged definition is refused; a changed one becomes a migration (M2)"
     );
 }
 

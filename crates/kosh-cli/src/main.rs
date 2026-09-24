@@ -6,7 +6,10 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
-use kosh_domain::{form, record, record::Change, Actor, DomainError, Org};
+use kosh_domain::{
+    form, migration, migration::SingleNodePolicy, record, record::Change, repo, Actor, DomainError,
+    Org,
+};
 use kosh_ids::Uuid7;
 use kosh_proto::rpc::v1::{DataState, Op, OrderBy, Predicate, RecordFilter};
 use kosh_proto::schema::v1::{FieldType, FormDefinition};
@@ -35,6 +38,57 @@ enum Command {
     /// Records of a form.
     #[command(subcommand)]
     Record(RecordCmd),
+    /// Schema migrations for existing forms: generated, reviewed, then applied explicitly.
+    #[command(subcommand)]
+    Migrate(MigrateCmd),
+    /// The org's git repository: history and single-step rollback.
+    #[command(subcommand)]
+    Repo(RepoCmd),
+}
+
+#[derive(Subcommand)]
+enum MigrateCmd {
+    /// Generate (and commit) a migration from a changed definition of an existing form.
+    Generate {
+        #[arg(long)]
+        org: String,
+        file: PathBuf,
+    },
+    /// Apply a pending migration.
+    Apply {
+        #[arg(long)]
+        org: String,
+        seq: u64,
+        /// Permit a migration that drops fields and their data.
+        #[arg(long)]
+        allow_data_loss: bool,
+    },
+    /// List migrations, pending and applied.
+    List {
+        #[arg(long)]
+        org: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum RepoCmd {
+    /// Commits on main, newest first.
+    Log {
+        #[arg(long)]
+        org: String,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Roll git and the applied schema back to a commit, together, or refuse with the reason.
+    Rollback {
+        #[arg(long)]
+        org: String,
+        sha: String,
+        #[arg(long)]
+        allow_data_loss: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -208,6 +262,18 @@ fn record_json(form: &FormDefinition, r: &StoredRecord) -> Value {
     })
 }
 
+fn migration_json(g: &migration::Generated) -> Value {
+    json!({
+        "migration": g.migration.seq,
+        "form_id": g.migration.form_id,
+        "file": g.path,
+        "commit": g.commit,
+        "data_loss": g.migration.data_loss,
+        "applied": false,
+        "generated_sql": g.migration.generated_sql,
+    })
+}
+
 fn applied_form(org: &Org, form_id: &str) -> Result<FormDefinition, DomainError> {
     Ok(org
         .store
@@ -238,10 +304,16 @@ fn run(cli: Cli) -> Result<(), DomainError> {
         Command::Form(FormCmd::Apply { org, file }) => {
             let org = Org::open(data, &org)?;
             let text = std::fs::read_to_string(&file)?;
-            let applied = form::apply(&org, &dev, &text)?;
-            print(
-                &json!({ "form_id": applied.form.form_id, "table": applied.table, "fields": applied.form.fields.len() }),
-            );
+            match form::apply(&org, &dev, &text)? {
+                form::Applied::Created {
+                    form,
+                    table,
+                    commit,
+                } => print(
+                    &json!({ "form_id": form.form_id, "table": table, "fields": form.fields.len(), "commit": commit }),
+                ),
+                form::Applied::MigrationGenerated(g) => print(&migration_json(&g)),
+            }
         }
         Command::Form(FormCmd::Dump { org, form_id }) => {
             let org = Org::open(data, &org)?;
@@ -256,6 +328,58 @@ fn run(cli: Cli) -> Result<(), DomainError> {
             print(&Value::Array(forms));
         }
         Command::Record(cmd) => record_cmd(data, &dev, cmd)?,
+        Command::Migrate(MigrateCmd::Generate { org, file }) => {
+            let org = Org::open(data, &org)?;
+            let g = migration::generate(&org, &dev, &std::fs::read_to_string(&file)?)?;
+            print(&migration_json(&g));
+        }
+        Command::Migrate(MigrateCmd::Apply {
+            org,
+            seq,
+            allow_data_loss,
+        }) => {
+            let org = Org::open(data, &org)?;
+            // Single-node ack policy until worker and replica gating arrives in M7.
+            let a = migration::apply(&org, &dev, seq, allow_data_loss, &SingleNodePolicy)?;
+            print(&json!({
+                "migration": a.seq,
+                "form_id": a.form_id,
+                "applied": true,
+                "ack_policy": a.acks.policy,
+                "acked": a.acks.acked.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            }));
+        }
+        Command::Migrate(MigrateCmd::List { org }) => {
+            let org = Org::open(data, &org)?;
+            let rows: Vec<Value> = migration::list(&org)?
+                .iter()
+                .map(|m| json!({ "seq": m.seq, "form_id": m.form_id, "applied_at": m.applied_at, "from_commit": m.from_commit, "to_commit": m.to_commit, "rollback_of": m.rollback_of }))
+                .collect();
+            print(&Value::Array(rows));
+        }
+        Command::Repo(RepoCmd::Log { org, path, limit }) => {
+            let org = Org::open(data, &org)?;
+            let log: Vec<Value> = repo::log(&org, path.as_deref(), limit)?
+                .iter()
+                .map(|c| json!({ "sha": c.sha, "author": c.author, "message": c.message, "at_ms": c.at_ms, "paths": c.paths }))
+                .collect();
+            print(&Value::Array(log));
+        }
+        Command::Repo(RepoCmd::Rollback {
+            org,
+            sha,
+            allow_data_loss,
+        }) => {
+            let org = Org::open(data, &org)?;
+            let r = repo::rollback(&org, &dev, &sha, allow_data_loss)?;
+            print(&json!({
+                "commit": r.commit,
+                "created": r.created,
+                "dropped": r.dropped,
+                "migrated": r.migrated,
+                "abandoned_migrations": r.abandoned_migrations,
+            }));
+        }
     }
     Ok(())
 }

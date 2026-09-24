@@ -40,6 +40,20 @@ pub enum DomainError {
     #[error("MigrationRequired: form {0} already exists; changing it generates a migration")]
     MigrationRequired(String),
 
+    /// A change the data does not permit, naming the records in the way.
+    #[error("Refused: {reason}{}", if record_ids.is_empty() { String::new() } else { format!(" [records: {}]", record_ids.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ")) })]
+    Refused {
+        reason: String,
+        record_ids: Vec<kosh_ids::Uuid7>,
+    },
+
+    /// The migration's ack policy is not yet satisfied (build spec 7.7).
+    #[error("MigrationPending: migration {seq} awaits acknowledgement from {} node(s)", pending.len())]
+    MigrationPending {
+        seq: u64,
+        pending: Vec<kosh_ids::NodeId>,
+    },
+
     #[error("Internal: {0}")]
     Internal(String),
 }
@@ -54,6 +68,8 @@ impl DomainError {
                 ErrorCode::Conflict
             }
             Self::PermissionDenied { .. } => ErrorCode::PermissionDenied,
+            Self::Refused { .. } => ErrorCode::Conflict,
+            Self::MigrationPending { .. } => ErrorCode::MigrationPending,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }

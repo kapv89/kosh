@@ -1,6 +1,7 @@
 //! Metaschema validation, textproto to SQL DDL, and migration files (build spec Parts 5 and 8).
 
 pub mod ddl;
+pub mod diff;
 pub mod validate;
 pub mod values;
 
