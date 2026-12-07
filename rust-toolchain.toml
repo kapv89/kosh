@@ -1,4 +1,0 @@
-[toolchain]
-# Pinned stable (build spec Part 2.2). Bump deliberately, in its own commit.
-channel = "1.98.1"
-components = ["rustfmt", "clippy"]
