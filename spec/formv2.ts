@@ -228,22 +228,30 @@ export interface RichTextFieldSpec {
 }
 
 export type CodeLanguage =
-  | 'typescript'
-  | 'tsx'
-  | 'rust'
   | 'sql'
-  | 'textproto'
-  | 'json'
   | 'yaml'
   | 'toml'
+  | 'xml'
+  | 'json'
+  | 'html_template'
+  | 'gcode'
+  | 'regex'
+  | 'shell'
   | 'markdown'
   | 'plain';
 
+/**
+ * Non-executable formatted code/config/template snippet stored as record data
+ * (e.g. ITSM configs, diagnostic SQL, CNC G-code, XML/EDI snippets, invoice print templates).
+ *
+ * NOTE: Strictly passive data — NEVER executed by Kosh. Executable Form Hooks, Org Scripts,
+ * and Custom SES UI modules are managed separately in the org's embedded `.git` repository.
+ */
 export interface CodeFieldSpec {
   type: 'code';
   language: CodeLanguage;
-  /** Optionally validate with Kosh's embedded `swc` AST linter */
-  validateSwcSandbox?: boolean;
+  /** Passive syntax validation only (e.g. YAML/JSON/XML parse check); never executes code */
+  validateSyntax?: boolean;
   value: string;
 }
 
