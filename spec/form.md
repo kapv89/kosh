@@ -2,14 +2,11 @@
 
 ### Fields
 
-According to the deepest reasoning you can do, give me a thorough markdown report of the `$.form.field-types` that should be supported.
+According to the deepest reasoning you can do, give me a thorough markdown report of the form field types that should be supported in Kosh.
 
-#### `$.form.field-types`
+A rough schema of the form field types is given in `spec/form.ts`. Some hacks have been applied to the types such that `number` represents a double and `bigint` represents
+a long int.
 
-```ts
+Do a deep research on the space of field types that should be supported in Kosh to maximize the diversity of business operations that can be supported on Kosh.
 
-type PrimitiveFieldType = TextField | IntegerField | DoubleField | PhoneNumberField | AddressField // and so on
-
-type StructFieldType = { [key]}
-
-```
+Based on that create a `spec/formv2.ts` with the fully fleshed out types for fields and form. Also prepare a new knowledge doc in `docs/knowledge/antigravity` on why you are proposing the fields you are proposing.

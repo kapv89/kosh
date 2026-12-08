@@ -1,7 +1,7 @@
 # 🏗️ Kosh — Gemini Notebook Knowledge Base
 
 - **Source Notebook:** [🏗️ Kosh (Gemini Notebook)](https://gemini.google.com/notebook/6627d2b9-67a4-47fa-b80d-6fe5e3f5f2eb) / [NotebookLM](https://notebook.google.com/notebook/6627d2b9-67a4-47fa-b80d-6fe5e3f5f2eb)
-- **Contents:** All 53 Gemini chats (May 17, 2026 – Dec 7, 2026), ordered reverse-chronologically as listed in the notebook (`01` newest → `53` oldest).
+- **Contents:** All 54 Gemini chats (May 17, 2026 – Dec 8, 2026), ordered reverse-chronologically as listed in the notebook (`00` newest → `53` oldest).
 - **Note on precedence:** Earlier chats document Kosh's evolution (from FlowApp/Go/Goja/Postgres → Rust/Boa/SQLite/Git-per-org → Fractal Lease-Scoped Topology & Dec 2026 UI/UX specs). For workspace implementation rules, see `AGENTS.md`, `docs/knowledge/kosh-build-spec.md`, and `spec/ui/`.
 
 ---
@@ -9,20 +9,21 @@
 ## Synthesized Canonical Baseline (as of Dec 2026)
 
 - **Core Architecture:** 100% Rust control plane (`boa_engine` pure-Rust JS hooks, `wasmtime` Wasm HPC hooks, `swc` TS/TSX compilation & AST linting, `git2` embedded Git — zero host Node.js/git/npm). Strict **1:1 SQLite file + 1:1 `.git` repo per org** (zero-config physical multi-tenant isolation; `textproto` schemas & meta-protos in Git; compiled cache in SQLite).
-- **2D Distributed Ownership Matrix:** Separates **Business Status** (directed graph per form) from **Data State** (`draft` → `uploaded` → `downloaded` → `discarded`). `uploaded` means residing on *any* topology-agnostic Primary Node (Cloud, On-Prem desktop, or Sovereign Mobile), with single-holder ownership (no merges/CRDTs) and signed sequenced op-log replication.
+- **Unified Status-State Model (Supersedes earlier 2D Matrix framing — `#00`):** A record holds only a `Status`. Its `DataState` (`DRAFT | UPLOADED | DOWNLOADED | DISCARDED`) is a metadata property of the `StatusNode` definition in the form's status graph (just like `badge_color`), NOT an independent axis on a record. Physical data movement (uploading a draft, claiming/downloading a record, submitting back, discarding) occurs *via directed transitions* between `StatusNode`s with different `state` properties, while invalid state jumps (e.g., `UPLOADED` → `DRAFT`) are rejected at graph-authoring time. `UPLOADED` means residing on *any* topology-agnostic Primary Node with single-holder ownership (no merges/CRDTs) and signed sequenced op-log replication.
 - **SQLite Concurrency & ACID:** One transaction per mutation (hooks included), solved for high concurrency via Two-Phase Optimistic Boa Execution / Rust single-writer serialization + `sqlite-vec` statically linked for local AI/RAG (`#08`, `#13`, `#21`).
 - **Zero-Trust Frontend & Self-Hosting UI:** React Web + Capacitor (not React Native), Hardened JavaScript (SES `lockdown()` + synchronous `Compartment` with `koshEndowments` only — no DOM/window/fetch). Self-bootstrapping UI (`#01`, `#02`, `#11`) with split-screen Monaco live editor and instant Git rollbacks.
 - **Agent-Native ERP ("Silicon Employees"):** First-class agents in unified ACLs, pluggable SOTA cloud or air-gapped intranet LLMs, draft branches (`agent-draft/task-[id]`), HITL by default with scoped bypasses and tri-state failure recovery (`#40`).
 - **Transport & Edge Primary Topologies:** Multi-mode transport (LAN/tethering, P2P, BLE, Mode 4 blind cloud relay with Noise Protocol `Noise_IK_25519_ChaChaPoly_BLAKE2s`, Mutating Domain Op ACKs, SMS/RPC fallback analysis) (`#05`, `#15`, `#16`, `#34`, `#37`).
-- **Fractal Lease-Scoped Topology & Legal Guardrails:** Recursive `n`-depth Sub-Primaries over `downloaded` record leases, governed by Depth-0-only authoring and Ed25519-signed monotonically attenuating `LeaseCertificate` / `FractalLeasePolicy` envelopes (DPDP 2023/2025, Companies Act Rule 3(1)/3(5), CERT-In, IT Act Sec 69, SCOMET) (`#03`, `#12`, `#23`).
+- **Fractal Lease-Scoped Topology & Legal Guardrails:** Recursive `n`-depth Sub-Primaries where level $n+1$ sub-status graphs are nested *directly inside* level-$n$ `StatusNode`s with `state == DOWNLOADED` (represented as a hierarchical status path like `Customs_Inspection / Temp_Audit / Probe_Reading`; exiting a level-$n$ `DOWNLOADED` status is blocked while any nested `DOWNLOADED` sub-status remains active), governed by Depth-0-only authoring and Ed25519-signed monotonically attenuating `LeaseCertificate` / `FractalLeasePolicy` envelopes (DPDP 2023/2025, Companies Act Rule 3(1)/3(5), CERT-In, IT Act Sec 69, SCOMET) (`#00`, `#03`, `#12`, `#23`).
 - **Dual-Track GTM & Licensing:** **Track A** (Bangalore mid-market SIs → 10 large private-sector implementations + CERT-In/STQC/ISO 27001 → Indian PSUs/Ministries via NIC Cloud/GCC) funding **Track B** (Sovereign Mobile Primary Node / air-gapped edge for ultra-sensitive enterprises) (`#04`, `#06`, `#07`, `#09`, `#19`, `#22`, `#24`, `#38`, `#39`, `#52`, `#53`).
 
 ---
 
-## Master Index (All 53 Chats)
+## Master Index (All 54 Chats)
 
 | # | Date | File | Key Topics & Artifacts | Source |
 |---|---|---|---|---|
+| 00 | Dec 8, 2026 | [00-kosh-model-redesign.md](00-kosh-model-redesign.md) | **Canonical Model Redesign:** `state` as a `StatusNode` property (retires 2D matrix); Fractal sub-statuses nested strictly inside `DOWNLOADED` statuses | [Gemini](https://gemini.google.com/app/d583447cddf9cdc9) |
 | 01 | Dec 7, 2026 | [01-kosh-technical-specification.md](01-kosh-technical-specification.md) | 11-part Figma UX & product design spec (Canvas doc) | [Gemini](https://gemini.google.com/app/d73d689d9f3a36d6) |
 | 02 | Dec 7, 2026 | [02-kosh-ui-specification.md](02-kosh-ui-specification.md) | Stitch UI specification & screen inventory (Canvas doc) | [Gemini](https://gemini.google.com/app/c2c2765b41763d12) |
 | 03 | Dec 2, 2026 | [03-kosh-fractal-topology.md](03-kosh-fractal-topology.md) | Fractal Lease-Scoped Topology (recursive Sub-Primaries, Canvas doc) | [Gemini](https://gemini.google.com/app/d75b6f815f5c07eb) |

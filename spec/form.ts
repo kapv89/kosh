@@ -1,109 +1,247 @@
-type TextFieldType = {
+type TextField = {
     type: 'text'
+    value: string
 }
 
-type IntegerFieldType = {
+type IntegerField = {
     type: 'integer'
+    value: bigint
 }
 
-type FloatFieldType = {
+type FloatField = {
     type: 'float'
+    value: number
 }
 
-type BooleanFieldType = {
+type BooleanField = {
     type: 'boolean'
+    value: boolean
 }
 
-type DateFieldType = {
+type DateField = {
     type: 'date'
+    value: string // yyyy-mm-dd
 }
 
-type AddressFieldType = {
+type AddressField = {
     type: 'address'
+    value: {
+        street: string
+        city: string
+        state: string
+        zip?: string
+        pin?: string
+        country: string
+    }
 }
 
-type BarcodeFieldType = {
+type BarcodeField = {
     type: 'barcode'
+    value: string
 }
 
-type QRCodeFieldType = {
+type QRCodeField = {
     type: 'qrcode'
+    value: string
 }
 
-type PhotoFieldType = {
+type PhotoField = {
     type: 'photo'
+    value: string | Uint8Array
 }
 
-type SignatureFieldType = {
+type SignatureField = {
     type: 'signature'
+    value: string | Uint8Array
 }
 
-type VideoFieldType = {
+type VideoField = {
     type: 'video'
+    value: string | Uint8Array
 }
 
-type AudioFieldType = {
+type AudioField = {
     type: 'audio'
+    value: string | Uint8Array
 }
 
-type FileFieldType = {
+type FileField = {
     type: 'file'
+    value: string | Uint8Array
 }
 
-type PDFFieldType = {
+type PDFField = {
     type: 'pdf'
+    value: string | Uint8Array
 }
 
-type PasswordFieldType = {
+type PasswordField = {
     type: 'password'
+    value: string
 }
 
-type BytesFieldType = {
+type BytesField = {
     type: 'bytes'
+    value: Uint8Array
 }
 
-type EmailFieldType = {
+type EmailField = {
     type: 'email'
+    value: string
 }
 
-type URLFieldType = {
+type URLField = {
     type: 'url'
+    value: string
 }
 
-type ColorFieldType = {
+type ColorField = {
     type: 'color'
+    value: string
 }
 
-type TimeFieldType = {
+type TimeField = {
     type: 'time'
+    value: string // hh:mm:ss
 }
 
-type DateTimeFieldType = {
-    type: 'datetime'
+type TimestampField = {
+    type: 'timestamp'
+    value: bigint
 }
 
-type MonthFieldType = {
+type MonthField = {
     type: 'month'
+    value: bigint
 }
 
-type WeekFieldType = {
+type WeekField = {
     type: 'week'
+    value: bigint
 }
 
-type RangeFieldType = {
+type RangeField = {
     type: 'range'
+    value: {
+        min: number | bigint
+        max: number | bigint
+        type : 'inclusive' | 'exclusive'
+    }
 }
 
-type SearchFieldType = {
+type SearchField = {
     type: 'search'
+    value: string
 }
 
-type TelFieldType = {
+type TelField = {
     type: 'tel'
+    value: string
 }
 
-type UsernameFieldType = {
+type UsernameField = {
     type: 'username'
+    value: string
 }
 
-type PrimitiveFieldType = TextFieldType | IntegerFieldType | FloatFieldType | BooleanFieldType | DateFieldType | AddressFieldType | BarcodeFieldType | QRCodeFieldType | PhotoFieldType | SignatureFieldType | VideoFieldType | AudioFieldType | FileFieldType | PDFFieldType | PasswordFieldType | BytesFieldType | EmailFieldType | URLFieldType | ColorFieldType | TimeFieldType | DateTimeFieldType | MonthFieldType | WeekFieldType | RangeFieldType | SearchFieldType | TelFieldType | UsernameFieldType
+type CurrencyField = {
+    type: 'currency'
+    value: bigint
+}
+
+type FormulaField = {
+    type: 'formula'
+    value: string
+}
+
+type IDField = {
+    type: 'uuid'
+    value: string
+}
+
+type ReferOneField = {
+    type: 'refer_one'
+    value: PrimitiveField['value']
+}
+
+type ReferManyField = {
+    type: 'refer_many'
+    value: PrimitiveField['value'][]
+}
+
+type PrimitiveField = |
+    IDField |
+    TextField |
+    IntegerField |
+    FloatField |
+    BooleanField |
+    DateField |
+    AddressField |
+    BarcodeField |
+    QRCodeField |
+    PhotoField |
+    SignatureField |
+    VideoField |
+    AudioField |
+    FileField |
+    PDFField |
+    PasswordField |
+    BytesField |
+    EmailField |
+    URLField |
+    ColorField |
+    TimeField |
+    TimestampField |
+    MonthField |
+    WeekField |
+    RangeField |
+    SearchField |
+    TelField |
+    UsernameField |
+    FormulaField |
+    CurrencyField // Add more field types considering different business use cases.
+
+type AtomicField = PrimitiveField | StructField | ReferOneField | ReferManyField
+
+type Field = AtomicField | ListField
+
+type FieldNode = {
+    prev?: FieldNode
+    next?: FieldNode
+    fieldType: Field
+}
+
+type FieldsContainer = {
+    fieldsByKey: Record<string, FieldNode>
+    fieldsLinkedList: {
+        head?: FieldNode
+        tail?: FieldNode
+    }
+}
+
+type AtomicNonStructValue = PrimitiveField['value'] | ReferOneField['value'] | ReferManyField['value']
+
+type FieldValue =
+    | AtomicNonStructValue
+    | StructValue
+    | FieldValue[]
+
+interface StructValue {
+    [key: string]: FieldValue
+}
+
+type StructField = {
+    type: 'struct'
+    fields: FieldsContainer
+    value: StructValue
+}
+
+interface ListField<T extends Field = Field> {
+    type: 'list'
+    itemType: T
+    value: FieldValue[]
+}
+
+type Form = {
+    fields: FieldsContainer
+}
