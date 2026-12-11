@@ -10,31 +10,67 @@ export interface AstDiagnostic {
 }
 
 const VALID_FIELD_TYPES = new Set<FieldType>([
+  'uuid',
+  'auto_number',
+  'identifier',
+  'barcode',
+  'qrcode',
   'text',
+  'long_text',
+  'rich_text',
+  'code',
   'integer',
   'float',
+  'decimal',
+  'money',
   'currency',
+  'percent',
+  'quantity',
   'boolean',
   'enum',
+  'multi_enum',
+  'rating',
   'date',
   'time',
   'datetime',
+  'timestamp',
+  'duration',
+  'period',
+  'range',
   'email',
-  'username',
+  'phone',
   'tel',
   'url',
+  'handle',
+  'username',
   'address',
+  'geo_point',
+  'geo_shape',
   'geojson',
-  'barcode',
-  'qrcode',
-  'photo',
-  'signature',
   'file',
+  'image',
+  'photo',
   'pdf',
+  'audio',
+  'video',
+  'signature',
+  'bytes',
+  'secret',
+  'principal',
+  'refer_one',
+  'refer_many',
   'relation',
   'ledger_ref',
-  'json',
+  'lookup',
+  'rollup',
+  'formula',
   'computed',
+  'vector',
+  'json',
+  'color',
+  'struct',
+  'list',
+  'union',
 ]);
 
 function serializeStatusGraph(
@@ -49,9 +85,21 @@ function serializeStatusGraph(
     out.push(`${indent}  label: "${s.label}"`);
     out.push(`${indent}  badge_color: "${s.color}"`);
     out.push(`${indent}  state: ${s.state}`);
-    const outgoing = transitions.filter((t) => t.from === s.id).map((t) => `"${t.to}"`);
+    const outgoing = transitions.filter((t) => t.from === s.id);
     if (outgoing.length > 0) {
-      out.push(`${indent}  permitted_transitions: [${outgoing.join(', ')}]`);
+      out.push(
+        `${indent}  permitted_transitions: [${outgoing.map((t) => `"${t.to}"`).join(', ')}]`,
+      );
+      for (const t of outgoing) {
+        if (t.attachedForm) {
+          out.push(`${indent}  attached_transition_form {`);
+          out.push(`${indent}    transition_id: "${t.id}"`);
+          out.push(`${indent}    target_status: "${t.to}"`);
+          out.push(`${indent}    form_id: "${t.attachedForm.formId}"`);
+          out.push(`${indent}    mode: ${t.attachedForm.mode.toUpperCase()}`);
+          out.push(`${indent}  }`);
+        }
+      }
     }
     if (s.state === 'DOWNLOADED' && s.nestedGraph) {
       out.push(`${indent}  nested_graph {`);
@@ -105,6 +153,24 @@ export function formToTextproto(form: FormDefinition): string {
     lines.push(`  required: ${field.required}`);
     if (field.unique) {
       lines.push(`  unique: true`);
+    }
+    if (field.fullTextSearch) {
+      lines.push(`  indexing_fts5: true`);
+    }
+    if (field.codeLanguage) {
+      lines.push(`  code_language: "${field.codeLanguage}" # passive data only (non-executable)`);
+    }
+    if (field.unitOfMeasure) {
+      lines.push(`  unit_of_measure: "${field.unitOfMeasure}"`);
+    }
+    if (field.snapshotMode) {
+      lines.push(`  snapshot_mode: ${field.snapshotMode.toUpperCase()}`);
+    }
+    if (field.piiClassification && field.piiClassification !== 'none') {
+      lines.push(`  pii_classification: ${field.piiClassification.toUpperCase()}`);
+    }
+    if (field.delegableToSubPrimary === false) {
+      lines.push(`  delegable_to_sub_primary: false`);
     }
     if (field.validationRegex) {
       lines.push(`  validation_regex: "${field.validationRegex.replace(/\\/g, '\\\\')}"`);

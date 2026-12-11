@@ -3,6 +3,8 @@ import {
   AlertOctagon,
   ArrowRight,
   CheckCircle2,
+  Code2,
+  FilePlus2,
   Lock,
   ShieldCheck,
   Webhook,
@@ -38,6 +40,9 @@ export const Screen11StatusChangeModal: React.FC = () => {
 
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [extraValues, setExtraValues] = useState<Record<string, string>>({});
+  const [attachedTitle, setAttachedTitle] = useState<string>('');
+  const [attachedValues, setAttachedValues] = useState<Record<string, string | number | boolean>>({});
+  const [includeOptionalAttached, setIncludeOptionalAttached] = useState<boolean>(false);
   const [simulateFail, setSimulateFail] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -58,12 +63,52 @@ export const Screen11StatusChangeModal: React.FC = () => {
     }
   }, [statusChangeRecordId, statusChangeTargetDepth, statusChangeTargetStatus, options.length]);
 
+  const selectedOption = options.find((o) => `${o.depth}:${o.toNode.id}` === selectedKey) ?? options[0];
+  const attachedCfg = selectedOption?.edge.attachedForm;
+  const attachedFormDef = useMemo(
+    () => (attachedCfg ? activeOrg.forms.find((f) => f.id === attachedCfg.formId) : undefined),
+    [activeOrg.forms, attachedCfg],
+  );
+
+  // Auto-prefill attached companion form values whenever the selected edge or record changes
+  useEffect(() => {
+    if (!record || !selectedOption || !attachedCfg || !attachedFormDef) {
+      setAttachedTitle('');
+      setAttachedValues({});
+      setIncludeOptionalAttached(false);
+      return;
+    }
+
+    const initial: Record<string, string | number | boolean> = {};
+    for (const f of attachedFormDef.fields) {
+      if (f.defaultValue !== undefined) {
+        initial[f.id] = f.defaultValue;
+      } else if (f.type === 'boolean') {
+        initial[f.id] = false;
+      }
+    }
+    if (attachedCfg.prefillFieldMap) {
+      for (const [destFieldId, srcFieldId] of Object.entries(attachedCfg.prefillFieldMap)) {
+        const srcVal = record.values[srcFieldId];
+        if (srcVal !== undefined && srcVal !== '') {
+          initial[destFieldId] = srcVal;
+        }
+      }
+    }
+    setAttachedTitle(`${selectedOption.edge.label} · ${record.id}`);
+    setAttachedValues(initial);
+    setIncludeOptionalAttached(attachedCfg.mode === 'required');
+  }, [record?.id, selectedKey, attachedCfg?.formId, attachedCfg?.mode, attachedFormDef?.id]);
+
   if (!statusChangeRecordId || !record || !form || !resolved) return null;
 
-  const selectedOption = options.find((o) => `${o.depth}:${o.toNode.id}` === selectedKey) ?? options[0];
   const reqFields = (selectedOption?.edge.requiredFields ?? [])
     .map((id) => form.fields.find((f) => f.id === id))
     .filter((f): f is NonNullable<typeof f> => Boolean(f));
+
+  const showAttachedFields = Boolean(
+    attachedCfg && attachedFormDef && (attachedCfg.mode === 'required' || includeOptionalAttached),
+  );
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +119,12 @@ export const Screen11StatusChangeModal: React.FC = () => {
       selectedOption.toNode.id,
       extraValues,
       simulateFail,
+      showAttachedFields
+        ? {
+            title: attachedTitle,
+            values: attachedValues,
+          }
+        : undefined,
     );
     if (!res.ok) {
       setErrorMsg(res.error ?? 'Transition failed.');
@@ -158,12 +209,20 @@ export const Screen11StatusChangeModal: React.FC = () => {
                         <span className="font-mono text-[10px] text-slate-500">
                           Level {opt.depth} · {opt.hubName}
                         </span>
-                        {opt.blockedReason && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-mono font-semibold rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                            <Lock className="w-2.5 h-2.5" />
-                            EXIT BLOCKED
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {opt.edge.attachedForm && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-mono font-semibold rounded bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300">
+                              <FilePlus2 className="w-2.5 h-2.5" />
+                              +Form ({opt.edge.attachedForm.mode})
+                            </span>
+                          )}
+                          {opt.blockedReason && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-mono font-semibold rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                              <Lock className="w-2.5 h-2.5" />
+                              EXIT BLOCKED
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap font-medium text-slate-900 dark:text-white">
                         <span>{opt.fromNode.label}</span>
@@ -217,6 +276,196 @@ export const Screen11StatusChangeModal: React.FC = () => {
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Attached Companion Form (Transition-Attached Entry with Engine-Managed transitionOrigin) */}
+          {selectedOption && !selectedOption.blockedReason && attachedCfg && attachedFormDef && (
+            <div
+              data-testid="attached-form-section"
+              className="rounded-xl border border-violet-300 dark:border-violet-800/80 bg-violet-50/50 dark:bg-violet-950/25 p-3.5 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <FilePlus2 className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                    <span className="text-xs font-semibold text-violet-900 dark:text-violet-200">
+                      Attached Companion Form: {attachedFormDef.name}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[9px] font-mono font-semibold uppercase rounded ${
+                        attachedCfg.mode === 'required'
+                          ? 'bg-violet-600 text-white'
+                          : 'bg-violet-200 dark:bg-violet-900 text-violet-800 dark:text-violet-200'
+                      }`}
+                    >
+                      {attachedCfg.mode}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    Commits atomically inside the same SQLite SAVEPOINT as this transition and stamps{' '}
+                    <code className="font-mono text-violet-700 dark:text-violet-300">
+                      transitionOrigin
+                    </code>{' '}
+                    on the companion record envelope.
+                  </p>
+                </div>
+
+                {attachedCfg.mode === 'optional' && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-violet-800 dark:text-violet-300 shrink-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeOptionalAttached}
+                      onChange={(e) => setIncludeOptionalAttached(e.target.checked)}
+                      className="accent-violet-600"
+                    />
+                    <span>Attach</span>
+                  </label>
+                )}
+              </div>
+
+              {showAttachedFields && (
+                <div className="space-y-2.5 pt-2 border-t border-violet-200/80 dark:border-violet-800/60">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Companion Entry Title
+                    </label>
+                    <input
+                      data-testid="attached-form-title"
+                      value={attachedTitle}
+                      onChange={(e) => setAttachedTitle(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+
+                  {attachedFormDef.fields.map((field) => {
+                    const val = attachedValues[field.id] ?? '';
+                    const isPrefilled = Boolean(attachedCfg.prefillFieldMap?.[field.id]);
+                    const isNumeric =
+                      field.type === 'integer' ||
+                      field.type === 'float' ||
+                      field.type === 'decimal' ||
+                      field.type === 'money' ||
+                      field.type === 'currency' ||
+                      field.type === 'percent' ||
+                      field.type === 'quantity' ||
+                      field.type === 'rating';
+
+                    return (
+                      <div key={field.id}>
+                        <label className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          <span>
+                            {field.label}
+                            {field.required && <span className="text-rose-500 ml-0.5">*</span>}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {field.type}
+                            {isPrefilled ? ' · prefilled' : ''}
+                          </span>
+                        </label>
+
+                        {field.type === 'boolean' ? (
+                          <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs">
+                            <input
+                              data-testid={`attached-field-${field.id}`}
+                              type="checkbox"
+                              checked={Boolean(val)}
+                              onChange={(e) =>
+                                setAttachedValues((prev) => ({
+                                  ...prev,
+                                  [field.id]: e.target.checked,
+                                }))
+                              }
+                              className="accent-violet-600"
+                            />
+                            <span>{Boolean(val) ? 'Verified / True' : 'Unverified / False'}</span>
+                          </label>
+                        ) : field.type === 'enum' && field.enumOptions ? (
+                          <select
+                            data-testid={`attached-field-${field.id}`}
+                            value={String(val)}
+                            onChange={(e) =>
+                              setAttachedValues((prev) => ({
+                                ...prev,
+                                [field.id]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            <option value="">-- Select --</option>
+                            {field.enumOptions.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : field.type === 'code' ? (
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5 text-[10px] text-amber-800 dark:text-amber-300">
+                              <Code2 className="w-3 h-3 shrink-0" />
+                              <span>
+                                Passive data snippet ({field.codeLanguage ?? 'plain'}) · Never
+                                executed by Kosh
+                              </span>
+                            </div>
+                            <textarea
+                              data-testid={`attached-field-${field.id}`}
+                              rows={2}
+                              value={String(val)}
+                              onChange={(e) =>
+                                setAttachedValues((prev) => ({
+                                  ...prev,
+                                  [field.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={`Optional ${field.codeLanguage ?? 'code'} snippet`}
+                              className="w-full px-2.5 py-1.5 text-[11px] font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950 text-emerald-300"
+                            />
+                          </div>
+                        ) : field.type === 'long_text' || field.type === 'rich_text' ? (
+                          <textarea
+                            data-testid={`attached-field-${field.id}`}
+                            rows={2}
+                            value={String(val)}
+                            onChange={(e) =>
+                              setAttachedValues((prev) => ({
+                                ...prev,
+                                [field.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={`Enter ${field.label}`}
+                            className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        ) : (
+                          <input
+                            data-testid={`attached-field-${field.id}`}
+                            type={isNumeric ? 'number' : 'text'}
+                            step={
+                              field.type === 'money' ||
+                              field.type === 'decimal' ||
+                              field.type === 'currency'
+                                ? '0.01'
+                                : undefined
+                            }
+                            value={String(val)}
+                            onChange={(e) =>
+                              setAttachedValues((prev) => ({
+                                ...prev,
+                                [field.id]:
+                                  isNumeric && e.target.value !== ''
+                                    ? Number(e.target.value)
+                                    : e.target.value,
+                              }))
+                            }
+                            placeholder={`Enter ${field.label}`}
+                            className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

@@ -2,7 +2,7 @@
 
 - **Author:** Antigravity (Architectural Proposal)
 - **Date:** December 8, 2026
-- **Companion Type Specification:** [`spec/formv2.ts`](../../../spec/formv2.ts)
+- **Companion Type Specification:** [`docs/knowledge/antigravity/formv2.ts`](./formv2.ts)
 - **Baseline Reviewed:** [`spec/form.ts`](../../../spec/form.ts) (v1), [`docs/knowledge/gemini-notebook/00-kosh-model-redesign.md`](../gemini-notebook/00-kosh-model-redesign.md), [`docs/knowledge/gemini-notebook/README.md`](../gemini-notebook/README.md)
 
 ---
@@ -24,7 +24,7 @@ The sweet spot is a **complete, orthogonal algebra of 48 field types organized i
 
 ## 2. The Five First-Principles Inclusion Criteria
 
-Every field type proposed in [`spec/formv2.ts`](../../../spec/formv2.ts) earned first-class status by passing at least one of five strict architectural tests:
+Every field type proposed in [`docs/knowledge/antigravity/formv2.ts`](./formv2.ts) earned first-class status by passing at least one of five strict architectural tests:
 
 1. **Distinct Arithmetic, Ordering, or Wire Semantics:** Does it fail if modeled as a plain `string` or IEEE-754 `float`? *(Examples: `decimal`, `money`, `percent`, `quantity`, `datetime` with timezone, `duration`, `period`, `vector`.)*
 2. **Offline-First / Sync-Budget Safety:** Does naive modeling break SQLite WAL, BLE L2CAP CoC sync, or offline record readability? *(Examples: lazy-resolved `ResourceRef` carrying `ResourceId (string) | Uint8Array` so lightweight IDs propagate across the peer chain and raw bytes stream from the Primary Node only when fetched for display/processing; offline-safe `auto_number` allocation strategies; `snapshotMode: 'frozen_on_write' | 'refresh_on_sync'` on `refer_one`/`refer_many`.)*
@@ -34,9 +34,9 @@ Every field type proposed in [`spec/formv2.ts`](../../../spec/formv2.ts) earned 
 
 ---
 
-## 3. Critical Critique of `spec/form.ts` (v1) → Upgrades in `spec/formv2.ts`
+## 3. Critical Critique of `spec/form.ts` (v1) → Upgrades in `docs/knowledge/antigravity/formv2.ts`
 
-| Area | `spec/form.ts` (v1) Limitation | `spec/formv2.ts` Redesign | Business Impact |
+| Area | `spec/form.ts` (v1) Limitation | `docs/knowledge/antigravity/formv2.ts` Redesign | Business Impact |
 |---|---|---|---|
 | **Controlled Choices** | No `enum` / `multi_enum` / `rating` at all | Added `enum`, `multi_enum` (with immutable option `id` + rename-safe `label` + semantic color), and `rating` | Eliminates free-text typos in 80% of ERP/CRM workflows (priority, GST slabs, inspection verdicts, NPS, APAR scores). |
 | **Financial & Exact Math** | `currency: bigint` (no ISO currency code, no scale); `float: number` (IEEE-754 drift) | Split cleanly into `integer` (`Int64`), `float` (`Float64`), **`decimal`** (exact unscaled `Int64` + `scale`), **`money`** (`amountMinor` + `scale` + `currency` + frozen `baseCurrencySnapshot`), and **`percent`** (exact basis points `Int64`) | Zero floating-point drift (`0.1 + 0.2`) in GST invoices, multi-currency FX settlements, BOM costs, interest calculations, and Companies Act trial balances. |
@@ -141,7 +141,7 @@ Every field type proposed in [`spec/formv2.ts`](../../../spec/formv2.ts) earned 
     - *Healthcare:* `LabResult = NumericMeasurement | PositiveNegative | PathologyAttachment`
     - *CRM:* `OutreachChannel = TelegramMsg | WhatsAppMsg | PhoneCall | EmailThread`
 
-*(Note: 49 non-container types + 3 recursive containers = 52 total typed building blocks, all strictly validated in `spec/formv2.ts` with zero circularity errors under `tsc --strict`.)*
+*(Note: 49 non-container types + 3 recursive containers = 52 total typed building blocks, all strictly validated in `docs/knowledge/antigravity/formv2.ts` with zero circularity errors under `tsc --strict`.)*
 
 ---
 
@@ -153,12 +153,13 @@ Disciplined omission keeps the Kosh core fast, portable to Android/iOS, and easy
 - **No plaintext `password` field type:** Replaced by envelope-encrypted `secret` (authentication itself belongs to Kosh's Ed25519 identity layer, never user tables).
 - **No separate `qrcode`, `dropdown`, `radio`, `checkbox`, `textarea`, `table`, or `checklist` storage types:** These are either symbology options (`barcode`), rendering hints (`ui`, `list.displayAs`), or already unified (`boolean`, `enum`, `long_text`). Keeping storage semantics decoupled from presentation widgets ensures clean `.textproto` schemas and lets custom SES TSX views render the same data in multiple ways.
 - **No industry-specific hardcoded structs (e.g., `InvoiceLineItem`, `PatientVitals`, `BankAccount`):** Every one of those is effortlessly composed from `struct` + `list` + `money` + `quantity` + `identifier` + `union` and distributed as reusable Kosh Marketplace/Git schema templates rather than hardcoded engine primitives.
+- **No user-authored `transition_ref` field type:** Back-references from a companion record to the status transition that created it belong in **engine-managed envelope provenance** (`FormRecordEnvelope.transitionOrigin`) rather than user-defined form fields — keeping every form plug-and-play attachable to any `StatusTransition` with zero schema boilerplate (see Section 7).
 
 ---
 
 ## 6. Cross-Cutting Field Governance & Unified Form v2 Architecture
 
-A field in Kosh is never just `{ key, type, value }`. Every `FieldDefinition` in [`spec/formv2.ts`](../../../spec/formv2.ts) carries five orthogonal governance layers that directly enforce Kosh's security, legal, and offline-first guarantees:
+A field in Kosh is never just `{ key, type, value }`. Every `FieldDefinition` in [`docs/knowledge/antigravity/formv2.ts`](./formv2.ts) carries five orthogonal governance layers that directly enforce Kosh's security, legal, and offline-first guarantees:
 
 1. **Protobuf Tag Stability (`fieldNumber` + `deprecated`):** Immutable integer field tags allow renaming `label` or `key` and soft-archiving removed fields so disconnected edge devices replaying older op-logs never crash during rolling `schemaEpoch` upgrades.
 2. **SQLite Storage & Indexing (`sqliteAffinity` + `indexing`):** Maps cleanly onto SQLite `TEXT`, `INTEGER`, `REAL`, `BLOB`, `JSONB`, and `VEC_F32` with declarative B-Tree, `UNIQUE`, `FTS5`, and `sqlite-vec` indexes (plus form-level `CompositeIndexSpec`).
@@ -171,7 +172,39 @@ A field in Kosh is never just `{ key, type, value }`. Every `FieldDefinition` in
 
 ---
 
-## 7. Business Vertical Coverage Matrix
+## 7. Transition-Attached Forms & Engine-Managed Provenance (`transitionOrigin`)
+
+A `StatusTransition` edge may optionally declare `attachedForm: TransitionAttachedFormConfig` (`formId`, `mode: 'required' | 'optional'`, `initialStatusId?`, `prefillFieldMap?`). When a user or Silicon Employee executes that transition, Kosh requires (or offers) filling the attached form and **atomically inside a single SQLite SAVEPOINT**:
+1. Inserts the companion entry into the attached form (running its `before_record_insert` hooks),
+2. Commits the parent record's `TransitionEvent` (running `before_status_change` hooks) carrying the **forward link** (`attachedRecordRef: RecordRefValue`) to the newly created companion entry, and
+3. Populates the companion record's immutable **backward link** (`FormRecordEnvelope.transitionOrigin: TransitionEventRef`).
+
+If any validation or hook calls `kosh.fail()`, both the transition and the companion record roll back atomically — zero orphaned companion records are ever persisted.
+
+### Why Engine-Managed `FormRecordEnvelope.transitionOrigin` (Option 1)
+Instead of adding a user-defined `transition_ref` field type onto attached forms, Kosh stores the reverse provenance directly on the companion record's system envelope (`FormRecordEnvelope.transitionOrigin?: TransitionEventRef`):
+
+- **Zero Schema Boilerplate & Universal Reuse:** Any existing form (e.g., `Inspection_Signoff`, `Escalation_Approval`, `Customs_Clearance_Log`) can be attached to any `StatusTransition` across multiple parent forms without modifying the attached form's schema.
+- **Cycle-Safe Identity:** References the exact runtime execution (`transitionEventId` + `opSeq` on the source record), cleanly disambiguating records that traverse the same workflow edge multiple times (e.g., re-inspections).
+- **Tamper-Proof Immutability:** Written exclusively by the Rust control plane during the transition commit; user edits or hooks cannot spoof or delete provenance.
+- **Offline & Fractal Self-Containment:** Embeds an offline-readable `snapshot` (`sourceFormName`, `sourceRecordTitle`, `fromStatusLabel`, `toStatusLabel`, `transitionLabel`, `actorName`) so the companion record remains fully contextual even on an air-gapped edge node or Fractal Sub-Primary that has not synced the parent form.
+- **Fractal & Books-of-Account Guardrail:** When a transition executes offline on a `DOWNLOADED` lease, the companion record is bundled inside the same signed op-log batch and rolls up atomically with the parent's transition audit trail. If the attached form has `fractalLeasePolicy.isBooksOfAccountForm === true` (e.g., `General_Ledger_Entry`), the Status Graph validator enforces `allowOffline: false` on that edge at graph-authoring time.
+
+### Dedicated UX Signals Specification (Automatic Visibility When Present)
+Because `transitionOrigin` is an engine-managed envelope property rather than a regular user field, Kosh's UI applies dedicated presentation rules — **automatically visible whenever `transitionOrigin` is defined on a record, and completely hidden on standalone records**:
+
+- **Screen 5 (Form Dashboard — Table Rows & Mobile Cards):** Renders a subtle clickable provenance pill beneath the record title (e.g., `via TRIP-2026-0891 · Gate-Out Clearance`) linking straight to the originating parent record and transition event.
+- **Screen 10 (Companion Record Screen — Header & Audit Sidebar):** Displays a dedicated, read-only **"Originating Status Transition"** provenance banner right below the record header (visually distinct from editable form fields), showing:
+  - Source form & record ID (`Pharma Linehaul Trip · TRIP-2026-0891`),
+  - Executed edge (`Customs Inspection → In Transit · Gate-Out Clearance`),
+  - Actor & timestamp, and a 1-click **"Open Source Record →"** navigation button.
+  - Also pins the originating transition as the genesis entry in the Audit tab.
+- **Screen 10 (Parent Record Screen — Audit / Transition Timeline):** Viewing any `TransitionEvent` that carries `attachedRecordRef` renders an inline expandable/clickable **"Attached Form Entry"** card so operators can inspect the companion form record directly from the transition history.
+- **Screen 11 (Status Change Modal / Bottom Sheet):** When a selected edge has `attachedForm`, renders the attached form's fields inline (pre-filled via `prefillFieldMap`) right inside the transition flow before executing the single atomic commit.
+
+---
+
+## 8. Business Vertical Coverage Matrix
 
 | Business Vertical | Key `formv2` Field Types Unlocked |
 |---|---|

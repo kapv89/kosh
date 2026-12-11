@@ -9,13 +9,15 @@ import {
   Database,
   GitCommit,
   GripVertical,
+  Info,
   Layers,
   Plus,
+  Search,
   Shield,
   Trash2,
 } from 'lucide-react';
 import { useKosh } from '../store/koshStore';
-import { FieldType, FormField } from '../types/kosh';
+import { CodeLanguage, FieldType, FormField, PiiClassification, ReferenceSnapshotMode } from '../types/kosh';
 import {
   computeSqliteMigrationDiff,
   formToTextproto,
@@ -25,39 +27,110 @@ import { CommitModal } from '../components/CommitModal';
 
 type BuilderMode = 'visual' | 'split' | 'code';
 
-const FIELD_PALETTE: Array<{ group: string; items: Array<{ type: FieldType; label: string }> }> = [
+const FIELD_PALETTE: Array<{
+  group: string;
+  items: Array<{ type: FieldType; label: string; hint?: string }>;
+}> = [
   {
-    group: 'Core Primitives (spec/form.ts)',
+    group: '1 · Identity & Codes',
     items: [
-      { type: 'text', label: 'Text String' },
-      { type: 'integer', label: 'Integer' },
-      { type: 'float', label: 'Float / Sensor' },
-      { type: 'currency', label: 'Currency (INR/USD)' },
-      { type: 'boolean', label: 'Boolean Toggle' },
-      { type: 'enum', label: 'Enum Dropdown' },
-      { type: 'datetime', label: 'DateTime (ISO)' },
+      { type: 'uuid', label: 'UUID / ULID' },
+      { type: 'auto_number', label: 'Auto Number' },
+      { type: 'identifier', label: 'Statutory ID (GSTIN/ISO)' },
+      { type: 'barcode', label: 'Barcode / QR / GS1' },
+    ],
+  },
+  {
+    group: '2 · Text & Content',
+    items: [
+      { type: 'text', label: 'Short Text' },
+      { type: 'long_text', label: 'Long Text' },
+      { type: 'rich_text', label: 'Rich Text (Markdown)' },
+      { type: 'code', label: 'Code Snippet', hint: 'DATA ONLY' },
+    ],
+  },
+  {
+    group: '3 · Precision & Units',
+    items: [
+      { type: 'integer', label: 'Integer (i64)' },
+      { type: 'float', label: 'Float (f64 Sensor)' },
+      { type: 'decimal', label: 'Exact Decimal' },
+      { type: 'money', label: 'Money (ISO-4217)' },
+      { type: 'percent', label: 'Percent (bps)' },
+      { type: 'quantity', label: 'Quantity + UoM' },
+    ],
+  },
+  {
+    group: '4 · Choices & Scales',
+    items: [
+      { type: 'boolean', label: 'Boolean' },
+      { type: 'enum', label: 'Single Select (Enum)' },
+      { type: 'multi_enum', label: 'Multi Select' },
+      { type: 'rating', label: 'Rating / APAR Scale' },
+    ],
+  },
+  {
+    group: '5 · Temporal & Intervals',
+    items: [
+      { type: 'date', label: 'Date (YYYY-MM-DD)' },
+      { type: 'time', label: 'Wall Time' },
+      { type: 'datetime', label: 'DateTime + TZ' },
+      { type: 'timestamp', label: 'UTC Timestamp' },
+      { type: 'duration', label: 'Duration (ms)' },
+      { type: 'period', label: 'Fiscal / Cal Period' },
+      { type: 'range', label: 'Typed Range' },
+    ],
+  },
+  {
+    group: '6 · Contact & Geospatial',
+    items: [
       { type: 'email', label: 'Email' },
-      { type: 'tel', label: 'Phone / Tel' },
+      { type: 'phone', label: 'Phone (E.164)' },
+      { type: 'url', label: 'URL' },
+      { type: 'handle', label: 'Platform Handle' },
+      { type: 'address', label: 'Postal Address' },
+      { type: 'geo_point', label: 'GPS GeoPoint' },
+      { type: 'geo_shape', label: 'GeoJSON Geofence' },
     ],
   },
   {
-    group: 'Field Ops & Media',
+    group: '7 · Lazy Media & Crypto',
     items: [
-      { type: 'geojson', label: 'GeoJSON / GPS' },
-      { type: 'barcode', label: 'Barcode / Seal' },
-      { type: 'qrcode', label: 'QR Code Scan' },
-      { type: 'photo', label: 'Photo Proof' },
-      { type: 'signature', label: 'Ed25519 Signature' },
+      { type: 'file', label: 'File (ResourceRef)' },
+      { type: 'image', label: 'Image / Photo' },
       { type: 'pdf', label: 'PDF Document' },
+      { type: 'audio', label: 'Audio / Voice Note' },
+      { type: 'video', label: 'Video Clip' },
+      { type: 'signature', label: 'Crypto Signature' },
+      { type: 'bytes', label: 'Raw Bytes' },
+      { type: 'secret', label: 'Encrypted Secret' },
     ],
   },
   {
-    group: 'Relational & Ledger',
+    group: '8 · Principals & Relations',
     items: [
-      { type: 'relation', label: 'Form Relation Ref' },
-      { type: 'ledger_ref', label: 'Ledger Account Ref' },
-      { type: 'json', label: 'Structured JSON' },
-      { type: 'computed', label: 'Computed Formula' },
+      { type: 'principal', label: 'Principal (Human/AI)' },
+      { type: 'refer_one', label: 'Refer One (+Snapshot)' },
+      { type: 'refer_many', label: 'Refer Many' },
+      { type: 'lookup', label: 'Lookup Projection' },
+      { type: 'rollup', label: 'Rollup Aggregate' },
+    ],
+  },
+  {
+    group: '9 · Computed & AI (vec)',
+    items: [
+      { type: 'formula', label: 'Pure Formula' },
+      { type: 'vector', label: 'Vector (sqlite-vec)' },
+      { type: 'json', label: 'Structured JSONB' },
+      { type: 'color', label: 'Color Token' },
+    ],
+  },
+  {
+    group: '10 · Containers',
+    items: [
+      { type: 'struct', label: 'Nested Struct' },
+      { type: 'list', label: 'Repeating List / Table' },
+      { type: 'union', label: 'Tagged Union' },
     ],
   },
 ];
@@ -74,6 +147,7 @@ export const Screen07EditForm: React.FC = () => {
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [draggedPaletteItem, setDraggedPaletteItem] = useState<{ type: FieldType; label: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<{ idx: number; position: 'before' | 'after' } | null>(null);
+  const [paletteQuery, setPaletteQuery] = useState('');
 
   useEffect(() => {
     if (activeForm) {
@@ -119,7 +193,11 @@ export const Screen07EditForm: React.FC = () => {
       label: `${label} ${fields.length + 1}`,
       type,
       required: false,
-      enumOptions: type === 'enum' ? ['Option_A', 'Option_B'] : undefined,
+      enumOptions: type === 'enum' || type === 'multi_enum' ? ['Option_A', 'Option_B'] : undefined,
+      codeLanguage: type === 'code' ? 'yaml' : undefined,
+      snapshotMode: type === 'refer_one' || type === 'refer_many' || type === 'relation' ? 'refresh_on_sync' : undefined,
+      piiClassification: type === 'secret' ? 'secret' : 'none',
+      delegableToSubPrimary: type !== 'secret',
     };
     const next = [...fields];
     if (insertAt !== undefined && insertAt >= 0 && insertAt <= next.length) {
@@ -270,17 +348,39 @@ export const Screen07EditForm: React.FC = () => {
               isMobile
                 ? 'flex-1 w-full'
                 : isTablet
-                  ? 'w-48 border-r'
-                  : 'w-full lg:w-56 border-b lg:border-b-0 lg:border-r'
-            } shrink-0 bg-white dark:bg-[#111114] border-slate-200 dark:border-slate-800 p-3 overflow-y-auto space-y-4`}
+                  ? 'w-52 border-r'
+                  : 'w-full lg:w-60 border-b lg:border-b-0 lg:border-r'
+            } shrink-0 bg-white dark:bg-[#111114] border-slate-200 dark:border-slate-800 p-3 overflow-y-auto space-y-3`}
           >
-            {FIELD_PALETTE.map((grp) => (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                value={paletteQuery}
+                onChange={(e) => setPaletteQuery(e.target.value)}
+                placeholder="Filter 52 formv2 types..."
+                className="w-full pl-7 pr-2.5 py-1.5 text-[11px] rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
+            </div>
+
+            {FIELD_PALETTE.map((grp) => {
+              const q = paletteQuery.trim().toLowerCase();
+              const visibleItems = q
+                ? grp.items.filter(
+                    (it) =>
+                      it.label.toLowerCase().includes(q) ||
+                      it.type.toLowerCase().includes(q) ||
+                      grp.group.toLowerCase().includes(q),
+                  )
+                : grp.items;
+              if (visibleItems.length === 0) return null;
+
+              return (
               <div key={grp.group} className="space-y-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                   {grp.group}
                 </div>
-                <div className={`grid gap-1.5 ${isMobile ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                  {grp.items.map((item) => (
+                <div className={`grid gap-1 ${isMobile ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                  {visibleItems.map((item) => (
                     <button
                       key={item.type}
                       draggable
@@ -296,16 +396,28 @@ export const Screen07EditForm: React.FC = () => {
                         addField(item.type, item.label);
                         if (isMobile) setMobileTab('inspector');
                       }}
-                      className="flex items-center justify-between px-2.5 py-2 sm:py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 text-left text-xs transition-colors cursor-grab active:cursor-grabbing"
-                      title={`Click or drag to insert ${item.label}`}
+                      className="flex items-center justify-between gap-1 px-2 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 text-left text-[11px] transition-colors cursor-grab active:cursor-grabbing"
+                      title={
+                        item.type === 'code'
+                          ? 'Stores passive, non-executable code/config data only. For executable logic, use Form Hooks or Org Scripts.'
+                          : `Click or drag to insert ${item.label}`
+                      }
                     >
                       <span className="truncate text-slate-700 dark:text-slate-200">{item.label}</span>
-                      <Plus className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        {item.hint && (
+                          <span className="px-1 py-0.2 text-[8px] font-mono rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            {item.hint}
+                          </span>
+                        )}
+                        <Plus className="w-3 h-3 text-slate-400" />
+                      </span>
                     </button>
                   ))}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </aside>
         )}
 
@@ -314,9 +426,13 @@ export const Screen07EditForm: React.FC = () => {
         <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden">
           {(isMobile ? mobileTab === 'fields' : mode !== 'code') && (
             <div className={`flex-1 overflow-y-auto ${isMobile ? 'p-3' : 'p-4'} space-y-2.5 bg-slate-50/70 dark:bg-[#09090B]`}>
-              <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 pb-1">
-                <span>SQLite Table: rec_{activeForm.technicalId.toLowerCase()}</span>
-                <span>{fields.length} columns · drag cards to reorder</span>
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 pb-1">
+                <span className="truncate min-w-0">
+                  SQLite Table: rec_{activeForm.technicalId.toLowerCase()}
+                </span>
+                <span className="shrink-0 whitespace-nowrap">
+                  {fields.length} cols · drag to reorder
+                </span>
               </div>
 
               {fields.map((field, idx) => {
@@ -477,7 +593,7 @@ export const Screen07EditForm: React.FC = () => {
           )}
 
           {(isMobile ? mobileTab === 'code' : mode !== 'visual') && (
-            <div className="flex-1 flex flex-col bg-slate-950 text-slate-100 border-t md:border-t-0 md:border-l border-slate-800 min-h-[340px]">
+            <div className="flex-1 min-w-0 flex flex-col bg-slate-950 text-slate-100 border-t md:border-t-0 md:border-l border-slate-800 min-h-[340px]">
               <div className="px-3 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px] font-mono">
                 <span className="text-slate-300 truncate min-w-0">
                   forms/{activeForm.technicalId.toLowerCase()}.textproto
@@ -562,6 +678,93 @@ export const Screen07EditForm: React.FC = () => {
                 />
               </div>
 
+              {/* Explicit UX Guardrail for Passive `code` Field (Antigravity Knowledge Spec) */}
+              {selectedField.type === 'code' && (
+                <div
+                  data-testid="code-field-guardrail"
+                  className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 text-[11px] text-amber-900 dark:text-amber-200 space-y-2"
+                >
+                  <div className="flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Passive Data Only (Never Executed):</strong> Stores formatted config, SQL, XML, G-code, or template text. For executable logic or custom views, use <strong>Form Hooks (S8)</strong> or <strong>Org Scripts (S12)</strong>.
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-amber-800 dark:text-amber-300 mb-1">
+                      Syntax Language
+                    </label>
+                    <select
+                      value={selectedField.codeLanguage ?? 'yaml'}
+                      onChange={(e) =>
+                        updateField(selectedField.id, { codeLanguage: e.target.value as CodeLanguage })
+                      }
+                      className="w-full px-2 py-1 text-[11px] font-mono rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="sql">sql</option>
+                      <option value="yaml">yaml</option>
+                      <option value="toml">toml</option>
+                      <option value="xml">xml</option>
+                      <option value="json">json</option>
+                      <option value="html_template">html_template</option>
+                      <option value="gcode">gcode</option>
+                      <option value="regex">regex</option>
+                      <option value="shell">shell</option>
+                      <option value="markdown">markdown</option>
+                      <option value="plain">plain</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Reference Offline Snapshot Mode */}
+              {(selectedField.type === 'refer_one' ||
+                selectedField.type === 'refer_many' ||
+                selectedField.type === 'relation') && (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Offline Snapshot Mode
+                  </label>
+                  <select
+                    value={selectedField.snapshotMode ?? 'refresh_on_sync'}
+                    onChange={(e) =>
+                      updateField(selectedField.id, {
+                        snapshotMode: e.target.value as ReferenceSnapshotMode,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="frozen_on_write">frozen_on_write (Books of Account)</option>
+                    <option value="refresh_on_sync">refresh_on_sync (Offline Readable)</option>
+                    <option value="live_only">live_only (Local SQLite Join)</option>
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Privacy / DPDP Classification
+                </label>
+                <select
+                  value={selectedField.piiClassification ?? (selectedField.pii ? 'general_pii' : 'none')}
+                  onChange={(e) => {
+                    const cls = e.target.value as PiiClassification;
+                    updateField(selectedField.id, {
+                      piiClassification: cls,
+                      pii: cls !== 'none',
+                      delegableToSubPrimary: cls === 'none' || cls === 'general_pii',
+                    });
+                  }}
+                  className="w-full px-2.5 py-1.5 font-mono text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="none">none (Standard Operational)</option>
+                  <option value="general_pii">general_pii (DPDP Act)</option>
+                  <option value="sensitive_pii">sensitive_pii (Restricted)</option>
+                  <option value="financial_books">financial_books (Rule 3(1))</option>
+                  <option value="secret">secret (Envelope-Encrypted)</option>
+                </select>
+              </div>
+
               <div className="space-y-1.5 pt-1">
                 <ToggleRow
                   label="Required (NOT NULL)"
@@ -574,14 +777,14 @@ export const Screen07EditForm: React.FC = () => {
                   onChange={(v) => updateField(selectedField.id, { unique: v })}
                 />
                 <ToggleRow
-                  label="Read-Only Snapshot (Offline Ref)"
-                  checked={Boolean(selectedField.readOnlySnapshot)}
-                  onChange={(v) => updateField(selectedField.id, { readOnlySnapshot: v })}
+                  label="SQLite FTS5 Full-Text Search"
+                  checked={Boolean(selectedField.fullTextSearch)}
+                  onChange={(v) => updateField(selectedField.id, { fullTextSearch: v })}
                 />
                 <ToggleRow
-                  label="PII / DPDPA Sensitive Field"
-                  checked={Boolean(selectedField.pii)}
-                  onChange={(v) => updateField(selectedField.id, { pii: v })}
+                  label="Delegable to Sub-Primary (L1+)"
+                  checked={selectedField.delegableToSubPrimary !== false}
+                  onChange={(v) => updateField(selectedField.id, { delegableToSubPrimary: v })}
                 />
               </div>
 

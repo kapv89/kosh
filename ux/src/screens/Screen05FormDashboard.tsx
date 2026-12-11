@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Code2,
+  CornerDownRight,
   GitGraph,
   Kanban,
   Layers,
@@ -306,6 +307,22 @@ export const Screen05FormDashboard: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Engine-managed Transition Provenance Signal (automatically shown when present) */}
+                {rec.transitionOrigin && (
+                  <button
+                    type="button"
+                    data-testid={`provenance-pill-${rec.id}`}
+                    onClick={() => navigate('record', { recordId: rec.transitionOrigin!.sourceRecordId })}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 text-[10px] font-mono text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-950/80 max-w-full"
+                    title={`Created via ${rec.transitionOrigin.snapshot.sourceFormName} (${rec.transitionOrigin.sourceRecordId})`}
+                  >
+                    <CornerDownRight className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      via {rec.transitionOrigin.sourceRecordId} · {rec.transitionOrigin.snapshot.transitionLabel}
+                    </span>
+                  </button>
+                )}
+
                 {/* Unified Status + Inherited Locality (or Fractal Path if nested) */}
                 <div>
                   {resolved.segments.length > 1 ? (
@@ -402,6 +419,24 @@ export const Screen05FormDashboard: React.FC = () => {
                             Updated {rec.updatedAt} · {rec.originDevice}
                           </div>
                         </button>
+                        {rec.transitionOrigin && (
+                          <div className="mt-1">
+                            <button
+                              type="button"
+                              data-testid={`provenance-pill-${rec.id}`}
+                              onClick={() =>
+                                navigate('record', { recordId: rec.transitionOrigin!.sourceRecordId })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 text-[10px] font-mono text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-950/80"
+                              title={`Created atomically from ${rec.transitionOrigin.snapshot.sourceFormName} (${rec.transitionOrigin.snapshot.fromStatusLabel} → ${rec.transitionOrigin.snapshot.toStatusLabel})`}
+                            >
+                              <CornerDownRight className="w-3 h-3 shrink-0" />
+                              <span>
+                                via {rec.transitionOrigin.sourceRecordId} · {rec.transitionOrigin.snapshot.transitionLabel}
+                              </span>
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 space-y-1.5">
                         <StatusLocalityBadge

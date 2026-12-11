@@ -5,11 +5,18 @@ import {
   ArrowRight,
   ArrowRightLeft,
   Clock,
+  Code2,
+  CornerDownRight,
+  Download,
+  ExternalLink,
+  FileText,
   GitGraph,
+  HardDriveDownload,
   Layers,
   Lock,
   Save,
   Shield,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import { useKosh } from '../store/koshStore';
@@ -37,6 +44,7 @@ export const Screen10Record: React.FC = () => {
   const [formValues, setFormValues] = useState<Record<string, string | number | boolean>>({});
   const [sideTab, setSideTab] = useState<'custody' | 'audit' | 'graph' | 'oplog'>('custody');
   const [dirty, setDirty] = useState(false);
+  const [fetchedResources, setFetchedResources] = useState<Record<string, boolean>>({});
 
   const form = activeOrg.forms.find((f) => f.id === activeRecord?.formId) ?? activeForm;
 
@@ -44,6 +52,7 @@ export const Screen10Record: React.FC = () => {
     if (activeRecord) {
       setFormValues(activeRecord.values);
       setDirty(false);
+      setFetchedResources({});
     }
   }, [activeRecord]);
 
@@ -240,6 +249,63 @@ export const Screen10Record: React.FC = () => {
         )}
       </div>
 
+      {/* Engine-Managed Provenance Banner (Option 1: FormRecordEnvelope.transitionOrigin) */}
+      {activeRecord.transitionOrigin && (
+        <div
+          data-testid="transition-origin-banner"
+          className="rounded-xl border border-violet-300 dark:border-violet-800/80 bg-violet-50/75 dark:bg-violet-950/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="mt-0.5 p-1.5 rounded-lg bg-violet-100 dark:bg-violet-900/60 text-violet-700 dark:text-violet-300 shrink-0">
+              <CornerDownRight className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-violet-200/80 dark:bg-violet-900 text-violet-900 dark:text-violet-200">
+                  Originating Status Transition · transitionOrigin
+                </span>
+                <span className="text-[10px] font-mono text-violet-700/80 dark:text-violet-300/80">
+                  Engine-managed envelope provenance · op#{activeRecord.transitionOrigin.opSeq}
+                </span>
+              </div>
+              <div className="text-xs text-slate-900 dark:text-slate-100 leading-snug">
+                Created atomically during{' '}
+                <strong>{activeRecord.transitionOrigin.snapshot.transitionLabel}</strong> on{' '}
+                <span className="font-semibold">
+                  {activeRecord.transitionOrigin.snapshot.sourceFormName}
+                </span>{' '}
+                <code className="font-mono text-violet-700 dark:text-violet-300 font-semibold">
+                  {activeRecord.transitionOrigin.sourceRecordId}
+                </code>{' '}
+                <span className="text-slate-500 dark:text-slate-400">
+                  ({activeRecord.transitionOrigin.snapshot.fromStatusLabel} →{' '}
+                  {activeRecord.transitionOrigin.snapshot.toStatusLabel} · L
+                  {activeRecord.transitionOrigin.depth})
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                {activeRecord.transitionOrigin.snapshot.sourceRecordTitle} · by{' '}
+                {activeRecord.transitionOrigin.actorName} ·{' '}
+                {activeRecord.transitionOrigin.transitionedAt}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              navigate('record', {
+                formId: activeRecord.transitionOrigin!.sourceFormId,
+                recordId: activeRecord.transitionOrigin!.sourceRecordId,
+              })
+            }
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-violet-600 text-white hover:bg-violet-700 shrink-0"
+          >
+            <span>Open Source Record</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main 2-Column Body */}
       <div className={`grid grid-cols-1 ${isMobile || isTablet ? '' : 'lg:grid-cols-12'} gap-4`}>
         {/* Left 7 Cols: Dynamic Schema Fields */}
@@ -263,20 +329,54 @@ export const Screen10Record: React.FC = () => {
             {form.fields.map((field) => {
               const val = formValues[field.id] ?? '';
               const fieldDisabled = !isEditable || Boolean(field.readOnlySnapshot);
+              const isResourceField =
+                field.type === 'file' ||
+                field.type === 'image' ||
+                field.type === 'photo' ||
+                field.type === 'pdf' ||
+                field.type === 'audio' ||
+                field.type === 'video';
+              const isNumericField =
+                field.type === 'integer' ||
+                field.type === 'float' ||
+                field.type === 'decimal' ||
+                field.type === 'money' ||
+                field.type === 'currency' ||
+                field.type === 'percent' ||
+                field.type === 'quantity' ||
+                field.type === 'rating';
+              const isFullWidth =
+                field.type === 'address' ||
+                field.type === 'json' ||
+                field.type === 'code' ||
+                field.type === 'long_text' ||
+                field.type === 'rich_text' ||
+                isResourceField;
+              const isMaterialized = Boolean(fetchedResources[field.id]);
+              const isPii =
+                Boolean(field.pii) ||
+                (field.piiClassification !== undefined && field.piiClassification !== 'none');
+
               return (
                 <div
                   key={field.id}
-                  className={field.type === 'address' || field.type === 'json' ? 'sm:col-span-2' : ''}
+                  className={isFullWidth ? 'sm:col-span-2' : ''}
                 >
-                  <label className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    <span>
+                  <label className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    <span className="truncate">
                       {field.label}
                       {field.required && <span className="text-rose-500 ml-0.5">*</span>}
                     </span>
-                    <span className="font-mono text-[10px] text-slate-400">
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0">
                       {field.type}
-                      {field.pii ? ' · PII' : ''}
-                      {field.readOnlySnapshot ? ' · snap' : ''}
+                      {field.unitOfMeasure ? ` (${field.unitOfMeasure})` : ''}
+                      {isPii ? ' · PII' : ''}
+                      {field.fullTextSearch ? ' · FTS5' : ''}
+                      {field.snapshotMode
+                        ? ` · ${field.snapshotMode}`
+                        : field.readOnlySnapshot
+                        ? ' · snap'
+                        : ''}
                     </span>
                   </label>
 
@@ -304,22 +404,148 @@ export const Screen10Record: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                  ) : field.type === 'code' ? (
+                    <div className="rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden">
+                      <div
+                        data-testid="record-code-passive-notice"
+                        className="flex items-center justify-between gap-2 px-3 py-1.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/70 text-[10px] text-amber-900 dark:text-amber-200"
+                      >
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Code2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span>
+                            Passive Data Snippet ({field.codeLanguage ?? 'plain'}) · Never executed
+                            by Kosh — use Form Hooks (S8) or Org Scripts (S12) for executable logic.
+                          </span>
+                        </span>
+                        <span className="font-mono font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-900/80 shrink-0">
+                          DATA ONLY
+                        </span>
+                      </div>
+                      <textarea
+                        rows={4}
+                        disabled={fieldDisabled}
+                        value={String(val)}
+                        onChange={(e) => handleFieldChange(field.id, e.target.value)}
+                        className="w-full px-3 py-2 text-[11px] font-mono bg-slate-950 text-emerald-300 disabled:opacity-80 focus:outline-none"
+                      />
+                    </div>
+                  ) : isResourceField ? (
+                    <div
+                      data-testid={`lazy-resource-${field.id}`}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 p-3 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 font-semibold">
+                                {isMaterialized
+                                  ? 'Uint8Array Materialized · BLAKE2s Verified'
+                                  : 'ResourceId (Peer Chain · Lazy)'}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-700 dark:text-slate-200 truncate mt-0.5">
+                              {String(val) || '(No ResourceId attached)'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {String(val).trim() !== '' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFetchedResources((prev) => ({
+                                ...prev,
+                                [field.id]: !prev[field.id],
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg shrink-0 ${
+                              isMaterialized
+                                ? 'border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-blue-600 text-white hover:bg-blue-700'
+                            }`}
+                          >
+                            {isMaterialized ? (
+                              <>
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>Evict Local Bytes</span>
+                              </>
+                            ) : (
+                              <>
+                                <HardDriveDownload className="w-3.5 h-3.5" />
+                                <span>Fetch Uint8Array from Primary</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+
+                      {isMaterialized && (
+                        <div
+                          data-testid={`lazy-resource-loaded-${field.id}`}
+                          className="rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-2 text-[11px] text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2 flex-wrap"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-mono">
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Streamed Uint8Array(142,816 B) from Primary · BLAKE2s: 9f4a..7c2e
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-mono opacity-80">
+                            Cached in local SQLite blob store
+                          </span>
+                        </div>
+                      )}
+
+                      {!fieldDisabled && (
+                        <input
+                          type="text"
+                          value={String(val)}
+                          onChange={(e) => handleFieldChange(field.id, e.target.value)}
+                          placeholder="res://primary-node/blobs/..."
+                          className="w-full px-2.5 py-1.5 text-[11px] font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      )}
+                    </div>
+                  ) : field.type === 'secret' ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/50 dark:bg-rose-950/30 text-xs font-mono text-rose-800 dark:text-rose-200">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>XChaCha20-Poly1305 · ••••••••••••</span>
+                      </span>
+                      <span className="text-[10px] text-rose-600 dark:text-rose-400">
+                        Envelope-encrypted
+                      </span>
+                    </div>
+                  ) : field.type === 'long_text' || field.type === 'rich_text' ? (
+                    <textarea
+                      rows={3}
+                      disabled={fieldDisabled}
+                      value={String(val)}
+                      onChange={(e) => handleFieldChange(field.id, e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:bg-slate-100 dark:disabled:bg-slate-900/70 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
                   ) : (
                     <input
                       disabled={fieldDisabled}
-                      type={
-                        field.type === 'integer' || field.type === 'float' || field.type === 'currency'
-                          ? 'number'
-                          : 'text'
+                      type={isNumericField ? 'number' : 'text'}
+                      step={
+                        field.type === 'money' ||
+                        field.type === 'decimal' ||
+                        field.type === 'currency'
+                          ? '0.01'
+                          : field.type === 'float' ||
+                            field.type === 'percent' ||
+                            field.type === 'quantity'
+                          ? '0.1'
+                          : undefined
                       }
-                      step={field.type === 'float' || field.type === 'currency' ? '0.1' : undefined}
                       value={String(val)}
                       onChange={(e) =>
                         handleFieldChange(
                           field.id,
-                          field.type === 'integer' || field.type === 'float' || field.type === 'currency'
-                            ? Number(e.target.value)
-                            : e.target.value,
+                          isNumericField ? Number(e.target.value) : e.target.value,
                         )
                       }
                       className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:bg-slate-100 dark:disabled:bg-slate-900/70 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -473,6 +699,17 @@ export const Screen10Record: React.FC = () => {
                         </button>
                       </div>
                       <div className="text-[10px] text-slate-500">{opt.localityEffect}</div>
+                      {opt.edge.attachedForm && (
+                        <div className="text-[10px] font-mono text-violet-700 dark:text-violet-300 pt-1 flex items-center gap-1.5">
+                          <FileText className="w-3 h-3 shrink-0" />
+                          <span>
+                            Attached Companion Form:{' '}
+                            {activeOrg.forms.find((f) => f.id === opt.edge.attachedForm?.formId)
+                              ?.name ?? opt.edge.attachedForm.formId}{' '}
+                            ({opt.edge.attachedForm.mode})
+                          </span>
+                        </div>
+                      )}
                       {opt.blockedReason && (
                         <div className="text-[10px] font-mono text-amber-800 dark:text-amber-300 pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
                           {opt.blockedReason}
@@ -484,29 +721,136 @@ export const Screen10Record: React.FC = () => {
               </div>
             )}
 
-            {/* Tab 3: Cryptographic Ed25519 Audit Trail */}
+            {/* Tab 3: Cryptographic Ed25519 Audit Trail & Executed Transitions */}
             {sideTab === 'audit' && (
-              <div className="space-y-2.5">
-                {activeRecord.auditTrail.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 text-xs"
-                  >
+              <div className="space-y-3">
+                {/* Pinned Provenance Summary for Companion Records */}
+                {activeRecord.transitionOrigin && (
+                  <div className="rounded-lg border border-violet-200 dark:border-violet-800/70 bg-violet-50/60 dark:bg-violet-950/30 p-3 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-semibold text-slate-900 dark:text-white text-[11px]">
-                        {ev.action}
+                      <span className="font-mono font-semibold text-violet-800 dark:text-violet-300 text-[11px] inline-flex items-center gap-1">
+                        <CornerDownRight className="w-3.5 h-3.5" />
+                        PROVENANCE · transitionOrigin
                       </span>
-                      <span className="font-mono text-[10px] text-slate-400">{ev.timestamp}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">{ev.detail}</p>
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800/80">
-                      <ActorBadge type={ev.actorType} name={ev.actorName} />
-                      <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                        {ev.signatureShort}
+                      <span className="font-mono text-[10px] text-violet-600 dark:text-violet-400">
+                        op#{activeRecord.transitionOrigin.opSeq}
                       </span>
                     </div>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-snug">
+                      Spawned by <strong>{activeRecord.transitionOrigin.snapshot.transitionLabel}</strong> on{' '}
+                      <code className="font-mono">{activeRecord.transitionOrigin.sourceRecordId}</code> (
+                      {activeRecord.transitionOrigin.snapshot.fromStatusLabel} →{' '}
+                      {activeRecord.transitionOrigin.snapshot.toStatusLabel}).
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate('record', {
+                          formId: activeRecord.transitionOrigin!.sourceFormId,
+                          recordId: activeRecord.transitionOrigin!.sourceRecordId,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-700 dark:text-violet-300 hover:underline"
+                    >
+                      <span>Open {activeRecord.transitionOrigin.sourceRecordId}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
                   </div>
-                ))}
+                )}
+
+                {/* Forward Executed Transitions & Attached Companion Form Entries */}
+                {activeRecord.transitionHistory && activeRecord.transitionHistory.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Executed Transitions ({activeRecord.transitionHistory.length})
+                    </div>
+                    {activeRecord.transitionHistory.map((tx) => (
+                      <div
+                        key={tx.transitionEventId}
+                        className="rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50/40 dark:bg-blue-950/20 p-3 space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white text-[11px]">
+                            {tx.transitionLabel} (L{tx.depth})
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            op#{tx.opSeq} · {tx.timestamp}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-blue-700 dark:text-blue-300">
+                          {tx.fromStatusLabel} → {tx.toStatusLabel}
+                        </div>
+
+                        {tx.attachedRecordRef && (
+                          <div
+                            data-testid={`attached-record-link-${tx.attachedRecordRef.recordId}`}
+                            className="rounded-md border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-950 p-2.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-400">
+                                Attached Form Entry · {tx.attachedRecordRef.formName}
+                              </div>
+                              <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                {tx.attachedRecordRef.recordId}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {tx.attachedRecordRef.recordTitle}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate('record', {
+                                  formId: tx.attachedRecordRef!.formId,
+                                  recordId: tx.attachedRecordRef!.recordId,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-violet-600 text-white hover:bg-violet-700 shrink-0"
+                            >
+                              <span>Open Companion</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between pt-1 border-t border-blue-100 dark:border-blue-900/50">
+                          <ActorBadge type={tx.actorType} name={tx.actorName} />
+                          <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                            {tx.signatureShort}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  {activeRecord.transitionHistory && activeRecord.transitionHistory.length > 0 && (
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 pt-1">
+                      Cryptographic Audit Log
+                    </div>
+                  )}
+                  {activeRecord.auditTrail.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-slate-900 dark:text-white text-[11px]">
+                          {ev.action}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">{ev.timestamp}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">{ev.detail}</p>
+                      <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                        <ActorBadge type={ev.actorType} name={ev.actorName} />
+                        <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                          {ev.signatureShort}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

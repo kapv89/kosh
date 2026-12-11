@@ -402,7 +402,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {!isMobile && <span className="text-slate-300 dark:text-slate-700">/</span>}
 
             {/* Org Switcher Dropdown */}
-            <div className="relative min-w-0">
+            <div className="relative shrink-0">
               <button
                 onClick={() => {
                   setOrgMenuOpen((v) => !v);
@@ -465,7 +465,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             {/* Dynamic Breadcrumbs (Desktop & Tablet) */}
             {!isMobile && activeScreen !== 'org_list' && (
-              <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0 truncate">
+              <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0 overflow-hidden">
                 <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
                   S{SCREEN_TITLES[activeScreen].num}

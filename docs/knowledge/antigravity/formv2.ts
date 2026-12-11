@@ -1084,17 +1084,88 @@ export interface StatusNode {
   nestedGraph?: NestedStatusGraph;
 }
 
+/**
+ * Optional companion form attached to a `StatusTransition` edge.
+ * When the transition executes, the user/agent fills this attached form and Kosh
+ * atomically creates a companion entry inside the same SQLite ACID SAVEPOINT.
+ */
+export interface TransitionAttachedFormConfig {
+  /** Target form ID whose entry is created atomically with this transition */
+  formId: string;
+  /** 'required' blocks the transition until the attached form is filled; 'optional' permits skipping */
+  mode: 'required' | 'optional';
+  /** Optional initial status ID for the created companion record (defaults to the attached form's initial status) */
+  initialStatusId?: string;
+  /** Optional field pre-fill map: `{ [attachedFormFieldKey]: sourceFormFieldKey }` */
+  prefillFieldMap?: Record<string, string>;
+}
+
 export interface StatusTransition {
   transitionId: string;
   fromStatusId: string;
   toStatusId: string;
   label: string;
   allowedRoles: string[];
-  /** Field keys prompted & verified atomically on Screen 11 before committing the edge */
+  /** Field keys on the source form prompted & verified atomically on Screen 11 before committing the edge */
   requiredFieldKeys: string[];
+  /** Optional companion form that must/may be filled during this transition */
+  attachedForm?: TransitionAttachedFormConfig;
   /** Sandboxed Boa TS / Wasmtime Rust hook filepaths executed inside the same SQLite ACID tx */
   hookPaths: string[];
   allowOffline: boolean;
+}
+
+/**
+ * Immutable, engine-managed provenance reference linking a companion record
+ * back to the exact runtime StatusTransition execution that created it.
+ *
+ * Stored on `FormRecordEnvelope.transitionOrigin` (Option 1 — never a user-authored form field).
+ * Includes an offline-readable `snapshot` so the companion record stays self-describing
+ * across air-gapped edge nodes and Fractal Sub-Primaries.
+ */
+export interface TransitionEventRef {
+  /** Globally unique UUIDv7/ULID of the runtime transition execution (disambiguates re-transitions/cycles) */
+  transitionEventId: string;
+  sourceFormId: string;
+  sourceRecordId: string;
+  /** Schema-level StatusTransition edge ID */
+  transitionId: string;
+  /** Fractal depth (0, 1, 2...) at which the transition executed */
+  depth: number;
+  fromStatusId: string;
+  toStatusId: string;
+  /** Exact op-log sequence number on the source record */
+  opSeq: Int64;
+  transitionedAtEpochMs: Int64;
+  actorPrincipalId: string;
+  /** Offline-readable snapshot surfaced automatically in Kosh UX provenance signals */
+  snapshot: {
+    sourceFormName: string;
+    sourceRecordTitle: string;
+    fromStatusLabel: string;
+    toStatusLabel: string;
+    transitionLabel: string;
+    actorName: string;
+  };
+}
+
+/**
+ * Runtime execution record of a status transition on a parent record.
+ * Maintains the forward link (`attachedRecordRef`) to the companion entry created
+ * by `StatusTransition.attachedForm`, so reading a transition displays its attached record.
+ */
+export interface TransitionEvent {
+  transitionEventId: string;
+  transitionId: string;
+  depth: number;
+  fromStatusId: string;
+  toStatusId: string;
+  opSeq: Int64;
+  transitionedAtEpochMs: Int64;
+  actorPrincipalId: string;
+  /** Forward reference to the companion entry created when `StatusTransition.attachedForm` was filled */
+  attachedRecordRef?: RecordRefValue;
+  signature: Ed25519String;
 }
 
 export interface StatusGraph {
@@ -1191,6 +1262,14 @@ export interface FormRecordEnvelope {
     expiresAtEpochMs: Int64;
     escrowKeyId?: string;
   };
+  /**
+   * Engine-managed, immutable provenance set automatically when this record was created
+   * as the companion entry of a `StatusTransition` with `attachedForm`.
+   * Surfaced via dedicated UX provenance signals whenever present (hidden otherwise).
+   */
+  transitionOrigin?: TransitionEventRef;
+  /** Forward log of executed status transitions on this record (each carrying optional `attachedRecordRef`) */
+  transitionHistory?: TransitionEvent[];
   createdAtEpochMs: Int64;
   updatedAtEpochMs: Int64;
   lastOpSeq: Int64;

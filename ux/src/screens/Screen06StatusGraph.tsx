@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ChevronRight,
+  FilePlus2,
   GitCommit,
   GitGraph,
   Layers,
@@ -368,8 +369,9 @@ export const Screen06StatusGraph: React.FC = () => {
                 const isSelected = selectedEdgeId === edge.id;
                 const isValid = edgeValidations[edge.id]?.valid ?? true;
                 const pathD = `M ${x1} ${y1} Q ${midX} ${midY} ${x2} ${y2}`;
-                const displayLabel = edge.label.length > 21 ? `${edge.label.slice(0, 20)}…` : edge.label;
-                const pillW = Math.max(90, displayLabel.length * 6.2 + 16);
+                const baseLabel = edge.attachedForm ? `${edge.label} [+Form]` : edge.label;
+                const displayLabel = baseLabel.length > 22 ? `${baseLabel.slice(0, 21)}…` : baseLabel;
+                const pillW = Math.max(92, displayLabel.length * 6.2 + 16);
 
                 return (
                   <g
@@ -660,6 +662,10 @@ export const Screen06StatusGraph: React.FC = () => {
                   const src = nodes.find((n) => n.id === selectedEdge.from);
                   const dst = nodes.find((n) => n.id === selectedEdge.to);
                   const validation = edgeValidations[selectedEdge.id];
+                  const attachedFormDef = selectedEdge.attachedForm
+                    ? activeOrg.forms.find((f) => f.id === selectedEdge.attachedForm!.formId)
+                    : undefined;
+                  const attachedIsBooks = Boolean(attachedFormDef?.fractalPolicy.isBooksOfAccountForm);
 
                   return (
                     <div className="space-y-3 text-xs">
@@ -743,14 +749,108 @@ export const Screen06StatusGraph: React.FC = () => {
                         </div>
                       </div>
 
-                      <label className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 cursor-pointer">
+                      {/* Attached Companion Form (StatusTransition.attachedForm) */}
+                      <div className="p-3 rounded-lg bg-violet-50/50 dark:bg-violet-950/20 border border-violet-200 dark:border-violet-800/70 space-y-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-800 dark:text-violet-300">
+                          <FilePlus2 className="w-3.5 h-3.5" />
+                          <span>Attached Companion Form</span>
+                        </div>
+                        <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          Executing this edge prompts for the attached form and atomically creates a companion entry with engine-managed <code className="font-mono">transitionOrigin</code> provenance.
+                        </p>
+                        <select
+                          aria-label="Attached Companion Form"
+                          data-testid="edge-attached-form-select"
+                          value={selectedEdge.attachedForm?.formId ?? ''}
+                          onChange={(e) => {
+                            const nextFormId = e.target.value;
+                            const targetDef = activeOrg.forms.find((f) => f.id === nextFormId);
+                            const mustBeOnline = Boolean(targetDef?.fractalPolicy.isBooksOfAccountForm);
+                            commitCurrentLevel(
+                              nodes,
+                              edges.map((ed) =>
+                                ed.id === selectedEdge.id
+                                  ? {
+                                      ...ed,
+                                      allowOffline: mustBeOnline ? false : ed.allowOffline,
+                                      attachedForm: nextFormId
+                                        ? {
+                                            formId: nextFormId,
+                                            mode: ed.attachedForm?.mode ?? 'required',
+                                          }
+                                        : undefined,
+                                    }
+                                  : ed,
+                              ),
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-[11px] rounded-lg border border-violet-300 dark:border-violet-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="">None (No companion entry)</option>
+                          {activeOrg.forms
+                            .filter((f) => f.id !== activeForm.id)
+                            .map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.name}
+                                {f.fractalPolicy.isBooksOfAccountForm ? ' (Books of Account)' : ''}
+                              </option>
+                            ))}
+                        </select>
+
+                        {selectedEdge.attachedForm && (
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[10px] text-slate-500">Requirement</span>
+                            <div className="inline-flex rounded-md border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-900 p-0.5 text-[10px]">
+                              {(['required', 'optional'] as const).map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() =>
+                                    commitCurrentLevel(
+                                      nodes,
+                                      edges.map((ed) =>
+                                        ed.id === selectedEdge.id && ed.attachedForm
+                                          ? { ...ed, attachedForm: { ...ed.attachedForm, mode: m } }
+                                          : ed,
+                                      ),
+                                    )
+                                  }
+                                  className={`px-2 py-0.5 rounded capitalize ${
+                                    selectedEdge.attachedForm?.mode === m
+                                      ? 'bg-violet-600 text-white font-medium'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  {m}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {attachedIsBooks && (
+                          <div
+                            data-testid="books-offline-guard-notice"
+                            className="p-2 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[10px] text-amber-800 dark:text-amber-200"
+                          >
+                            <strong>Companies Act Rule 3(1):</strong> Attached form is a Books of Account ledger — offline execution is locked to Depth-0 Primary.
+                          </div>
+                        )}
+                      </div>
+
+                      <label className={`flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 ${attachedIsBooks ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                         <div>
                           <div className="font-medium">Allow Offline Transition</div>
-                          <div className="text-[10px] text-slate-500">Queue signed op-log offline</div>
+                          <div className="text-[10px] text-slate-500">
+                            {attachedIsBooks
+                              ? 'Disabled (Books of Account attached)'
+                              : 'Queue signed op-log offline'}
+                          </div>
                         </div>
                         <input
                           type="checkbox"
-                          checked={selectedEdge.allowOffline}
+                          disabled={attachedIsBooks}
+                          checked={attachedIsBooks ? false : selectedEdge.allowOffline}
                           onChange={(e) =>
                             commitCurrentLevel(
                               nodes,

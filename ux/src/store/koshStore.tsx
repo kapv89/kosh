@@ -111,7 +111,11 @@ interface KoshContextValue {
     targetStatus: string,
     extraValues: Record<string, string | number | boolean>,
     simulateHookFail?: boolean,
-  ) => { ok: boolean; error?: string };
+    attachedFormSubmission?: {
+      title?: string;
+      values: Record<string, string | number | boolean>;
+    },
+  ) => { ok: boolean; error?: string; createdCompanionId?: string };
   salvageQuarantinedItem: (quarantineId: string) => void;
 
   // Schema & Graph & Hooks
@@ -855,7 +859,11 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
       targetStatus: string,
       extraValues: Record<string, string | number | boolean>,
       simulateHookFail = false,
-    ): { ok: boolean; error?: string } => {
+      attachedFormSubmission?: {
+        title?: string;
+        values: Record<string, string | number | boolean>;
+      },
+    ): { ok: boolean; error?: string; createdCompanionId?: string } => {
       const rec = activeOrg.records.find((r) => r.id === recordId);
       if (!rec) return { ok: false, error: 'Record not found.' };
       const form = activeOrg.forms.find((f) => f.id === rec.formId);
@@ -881,7 +889,7 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (simulateHookFail) {
         return {
           ok: false,
-          error: `kosh.fail("COLD_CHAIN_EXCURSION"): Hook validate_reefer_temp.ts aborted transaction. SQLite SAVEPOINT rolled back — 0 field mutations persisted.`,
+          error: `kosh.fail("COLD_CHAIN_EXCURSION"): Hook validate_reefer_temp.ts aborted transaction. SQLite SAVEPOINT rolled back — 0 parent or companion writes persisted.`,
         };
       }
 
@@ -896,10 +904,33 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // Compute next fractal statusPath:
-      // 1. Replace segment at `depth` with `targetStatus` and drop deeper rolled-up segments
+      // Validate attached companion form (if configured on this StatusTransition edge)
+      const attachedCfg = match.edge.attachedForm;
+      const attachedFormDef = attachedCfg
+        ? activeOrg.forms.find((f) => f.id === attachedCfg.formId)
+        : undefined;
+
+      const hasSubmissionValues =
+        attachedFormSubmission &&
+        Object.values(attachedFormSubmission.values).some((v) => v !== '' && v !== undefined && v !== null);
+
+      if (attachedCfg && attachedFormDef) {
+        if (attachedCfg.mode === 'required' || hasSubmissionValues) {
+          for (const field of attachedFormDef.fields) {
+            if (!field.required) continue;
+            const submitted = attachedFormSubmission?.values[field.id];
+            if (submitted === undefined || submitted === '' || submitted === null) {
+              return {
+                ok: false,
+                error: `kosh.fail("MISSING_ATTACHED_FORM_FIELD"): Attached form "${attachedFormDef.name}" requires "${field.label}" (${field.id}). SQLite SAVEPOINT rolled back atomically.`,
+              };
+            }
+          }
+        }
+      }
+
+      // Compute next fractal statusPath
       const nextPath = [...rec.statusPath.slice(0, depth), targetStatus];
-      // 2. If entering a DOWNLOADED status that defines a Level n+1 nestedGraph, auto-enter its initial sub-status
       if (match.toNode.state === 'DOWNLOADED' && match.toNode.nestedGraph) {
         const childInit =
           match.toNode.nestedGraph.statuses.find((s) => s.isInitial) ??
@@ -911,10 +942,97 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const effectDesc = describeLocalityTransition(match.fromNode.state, match.toNode.state, depth);
       const isOffline = activeOrg.activeTransport === 'offline';
+      const nowLabel = formatNowIst();
+      const opSeq = (rec.pendingOps[rec.pendingOps.length - 1]?.seq ?? 9424) + 1;
+      const transitionEventId = `txevt_${Date.now()}_${generateShortSha().slice(0, 4)}`;
+      const sigShort = `ed25519:${generateShortSha().slice(0, 4)}..ac1d`;
 
-      updateActiveOrg((org) => ({
-        ...org,
-        records: org.records.map((r) => {
+      // Prepare companion record atomically if attachedForm was filled
+      let companionRecord: RecordItem | null = null;
+      if (attachedCfg && attachedFormDef && (attachedCfg.mode === 'required' || hasSubmissionValues)) {
+        const compPrefix = attachedFormDef.technicalId.split('_')[0].toUpperCase().slice(0, 3);
+        const companionId = `${compPrefix}-2026-${Math.floor(1000 + Math.random() * 8999)}`;
+        const compInitStatus =
+          attachedCfg.initialStatusId &&
+          attachedFormDef.statuses.some((s) => s.id === attachedCfg.initialStatusId)
+            ? attachedCfg.initialStatusId
+            : attachedFormDef.statuses.find((s) => s.isInitial)?.id ??
+              attachedFormDef.statuses[0]?.id ??
+              'filed';
+        const compTitle =
+          attachedFormSubmission?.title?.trim() ||
+          `${match.edge.label} · ${rec.id}`;
+
+        companionRecord = {
+          id: companionId,
+          formId: attachedFormDef.id,
+          title: compTitle,
+          statusPath: [compInitStatus],
+          syncPending: isOffline,
+          originDevice: 'This Device (Atomic Transition)',
+          updatedAt: nowLabel,
+          values: attachedFormSubmission?.values ?? {},
+          transitionOrigin: {
+            transitionEventId,
+            sourceFormId: form.id,
+            sourceRecordId: rec.id,
+            transitionId: match.edge.id,
+            depth,
+            fromStatusId: match.fromNode.id,
+            toStatusId: match.toNode.id,
+            opSeq,
+            transitionedAt: nowLabel,
+            actorName: 'Aarav Mehta',
+            snapshot: {
+              sourceFormName: form.name,
+              sourceRecordTitle: rec.title,
+              fromStatusLabel: match.fromNode.label,
+              toStatusLabel: match.toNode.label,
+              transitionLabel: match.edge.label,
+            },
+          },
+          auditTrail: [
+            {
+              id: `aud_comp_${Date.now()}`,
+              timestamp: nowLabel,
+              actorName: 'Aarav Mehta',
+              actorType: 'human',
+              action: `CREATED_VIA_TRANSITION_${match.edge.id.toUpperCase()}`,
+              detail: `Created atomically alongside ${rec.id} (${match.fromNode.label} → ${match.toNode.label}).`,
+              signatureShort: sigShort,
+              commitOrOpSeq: `op#${opSeq}`,
+            },
+          ],
+          pendingOps: [],
+        };
+      }
+
+      const forwardEvent = {
+        transitionEventId,
+        transitionId: match.edge.id,
+        depth,
+        fromStatusId: match.fromNode.id,
+        fromStatusLabel: match.fromNode.label,
+        toStatusId: match.toNode.id,
+        toStatusLabel: match.toNode.label,
+        transitionLabel: match.edge.label,
+        opSeq,
+        timestamp: nowLabel,
+        actorName: 'Aarav Mehta',
+        actorType: 'human' as ActorType,
+        attachedRecordRef: companionRecord
+          ? {
+              formId: attachedFormDef!.id,
+              formName: attachedFormDef!.name,
+              recordId: companionRecord.id,
+              recordTitle: companionRecord.title,
+            }
+          : undefined,
+        signatureShort: sigShort,
+      };
+
+      updateActiveOrg((org) => {
+        const updatedRecords = org.records.map((r) => {
           if (r.id !== recordId) return r;
           const enteringRootDownloaded = depth === 0 && match.toNode.state === 'DOWNLOADED';
           const leavingRootDownloaded = depth === 0 && match.toNode.state !== 'DOWNLOADED';
@@ -951,17 +1069,18 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
             syncPending: isOffline ? true : match.toNode.state === 'DOWNLOADED',
             syncRejected: false,
             syncRejectedTrace: undefined,
-            updatedAt: formatNowIst(),
+            updatedAt: nowLabel,
+            transitionHistory: [forwardEvent, ...(r.transitionHistory ?? [])],
             pendingOps:
               isOffline || match.toNode.state === 'DOWNLOADED'
                 ? [
                     ...r.pendingOps,
                     {
-                      seq: (r.pendingOps[r.pendingOps.length - 1]?.seq ?? 9424) + 1,
-                      timestamp: formatNowIst(),
-                      opType: 'TRANSITION_STATUS',
-                      summary: `L${depth}: ${match.fromNode.label} [${match.fromNode.state}] → ${match.toNode.label} [${match.toNode.state}]`,
-                      bytes: 512,
+                      seq: opSeq,
+                      timestamp: nowLabel,
+                      opType: 'TRANSITION_STATUS' as const,
+                      summary: `L${depth}: ${match.fromNode.label} [${match.fromNode.state}] → ${match.toNode.label} [${match.toNode.state}]${companionRecord ? ` + Companion ${companionRecord.id}` : ''}`,
+                      bytes: companionRecord ? 896 : 512,
                       signedBy: 'Aarav Mehta',
                     },
                   ]
@@ -969,19 +1088,24 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
             auditTrail: [
               {
                 id: `aud_${Date.now()}`,
-                timestamp: formatNowIst(),
+                timestamp: nowLabel,
                 actorName: 'Aarav Mehta',
-                actorType: 'human',
+                actorType: 'human' as ActorType,
                 action: `L${depth}_TRANSITION_${match.fromNode.id.toUpperCase()}_TO_${match.toNode.id.toUpperCase()}`,
-                detail: `${effectDesc}. Atomic SQLite commit (${match.edge.hooks.length} hook(s) verified).`,
-                signatureShort: `ed25519:${generateShortSha().slice(0, 4)}..ac1d`,
-                commitOrOpSeq: `tx#${Math.floor(4000 + Math.random() * 5000)}`,
+                detail: `${effectDesc}.${companionRecord ? ` Companion ${companionRecord.id} created in "${attachedFormDef?.name}".` : ''} Atomic SQLite commit (${match.edge.hooks.length} hook(s) verified).`,
+                signatureShort: sigShort,
+                commitOrOpSeq: `op#${opSeq}`,
               },
               ...r.auditTrail,
             ],
           };
-        }),
-      }));
+        });
+
+        return {
+          ...org,
+          records: companionRecord ? [companionRecord, ...updatedRecords] : updatedRecords,
+        };
+      });
 
       setStatusChangeRecordId(null);
       setStatusChangeTargetStatus(null);
@@ -989,9 +1113,11 @@ export const KoshProvider: React.FC<{ children: React.ReactNode }> = ({ children
       notify(
         'success',
         `Transitioned ${recordId} → ${match.toNode.label} [${match.toNode.state}]`,
-        effectDesc,
+        companionRecord
+          ? `${effectDesc} · Companion ${companionRecord.id} created in ${attachedFormDef?.name}.`
+          : effectDesc,
       );
-      return { ok: true };
+      return { ok: true, createdCompanionId: companionRecord?.id };
     },
     [activeOrg.activeTransport, activeOrg.forms, activeOrg.name, activeOrg.records, notify, updateActiveOrg],
   );

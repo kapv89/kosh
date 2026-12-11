@@ -33,31 +33,99 @@ export type ScreenId =
   | 'org_script_editor'; // Screen 13
 
 export type FieldType =
+  // Cat 1: Identity & Codes
+  | 'uuid'
+  | 'auto_number'
+  | 'identifier'
+  | 'barcode'
+  | 'qrcode'
+  // Cat 2: Text & Content
   | 'text'
+  | 'long_text'
+  | 'rich_text'
+  | 'code'
+  // Cat 3: Precision & Measurement
   | 'integer'
   | 'float'
+  | 'decimal'
+  | 'money'
   | 'currency'
+  | 'percent'
+  | 'quantity'
+  // Cat 4: Choices & Scales
   | 'boolean'
   | 'enum'
+  | 'multi_enum'
+  | 'rating'
+  // Cat 5: Temporal & Intervals
   | 'date'
   | 'time'
   | 'datetime'
+  | 'timestamp'
+  | 'duration'
+  | 'period'
+  | 'range'
+  // Cat 6: Contact & Geospatial
   | 'email'
-  | 'username'
+  | 'phone'
   | 'tel'
   | 'url'
+  | 'handle'
+  | 'username'
   | 'address'
+  | 'geo_point'
+  | 'geo_shape'
   | 'geojson'
-  | 'barcode'
-  | 'qrcode'
-  | 'photo'
-  | 'signature'
+  // Cat 7: Lazy Resources (ResourceId | Uint8Array), Crypto & Secrets
   | 'file'
+  | 'image'
+  | 'photo'
   | 'pdf'
+  | 'audio'
+  | 'video'
+  | 'signature'
+  | 'bytes'
+  | 'secret'
+  // Cat 8: Principals & Offline-Snapshot Relations
+  | 'principal'
+  | 'refer_one'
+  | 'refer_many'
   | 'relation'
   | 'ledger_ref'
+  | 'lookup'
+  | 'rollup'
+  // Cat 9: Computed, AI (`sqlite-vec`), Dynamic & Design
+  | 'formula'
+  | 'computed'
+  | 'vector'
   | 'json'
-  | 'computed';
+  | 'color'
+  // Cat 10: Recursive Containers
+  | 'struct'
+  | 'list'
+  | 'union';
+
+export type PiiClassification =
+  | 'none'
+  | 'general_pii'
+  | 'sensitive_pii'
+  | 'financial_books'
+  | 'secret';
+
+export type ReferenceSnapshotMode = 'frozen_on_write' | 'refresh_on_sync' | 'live_only';
+
+export type CodeLanguage =
+  | 'sql'
+  | 'yaml'
+  | 'toml'
+  | 'xml'
+  | 'json'
+  | 'html_template'
+  | 'gcode'
+  | 'regex'
+  | 'shell'
+  | 'markdown'
+  | 'plain';
 
 export interface FormField {
   id: string;
@@ -65,13 +133,20 @@ export interface FormField {
   type: FieldType;
   required: boolean;
   unique?: boolean;
+  fullTextSearch?: boolean;
   validationRegex?: string;
   defaultValue?: string;
   enumOptions?: string[];
   relationTarget?: string;
+  snapshotMode?: ReferenceSnapshotMode;
   readOnlySnapshot?: boolean;
   roleVisibility?: string[];
   pii?: boolean;
+  piiClassification?: PiiClassification;
+  delegableToSubPrimary?: boolean;
+  codeLanguage?: CodeLanguage;
+  unitOfMeasure?: string;
+  identifierScheme?: string;
   description?: string;
 }
 
@@ -101,6 +176,13 @@ export interface StatusNode {
   nestedGraph?: NestedStatusGraph;
 }
 
+export interface TransitionAttachedFormConfig {
+  formId: string;
+  mode: 'required' | 'optional';
+  initialStatusId?: string;
+  prefillFieldMap?: Record<string, string>;
+}
+
 export interface StatusTransition {
   id: string;
   from: string;
@@ -108,8 +190,57 @@ export interface StatusTransition {
   label: string;
   allowedRoles: string[];
   requiredFields: string[];
+  attachedForm?: TransitionAttachedFormConfig;
   hooks: string[];
   allowOffline: boolean;
+}
+
+/**
+ * Engine-managed immutable provenance on companion records created via `StatusTransition.attachedForm`.
+ * Option 1: Stored on the record envelope (never a user-authored form field) and surfaced automatically
+ * via dedicated UX provenance signals whenever present.
+ */
+export interface TransitionEventRef {
+  transitionEventId: string;
+  sourceFormId: string;
+  sourceRecordId: string;
+  transitionId: string;
+  depth: number;
+  fromStatusId: string;
+  toStatusId: string;
+  opSeq: number;
+  transitionedAt: string;
+  actorName: string;
+  snapshot: {
+    sourceFormName: string;
+    sourceRecordTitle: string;
+    fromStatusLabel: string;
+    toStatusLabel: string;
+    transitionLabel: string;
+  };
+}
+
+/** Forward transition execution event stored on the parent record */
+export interface TransitionEvent {
+  transitionEventId: string;
+  transitionId: string;
+  depth: number;
+  fromStatusId: string;
+  fromStatusLabel: string;
+  toStatusId: string;
+  toStatusLabel: string;
+  transitionLabel: string;
+  opSeq: number;
+  timestamp: string;
+  actorName: string;
+  actorType: ActorType;
+  attachedRecordRef?: {
+    formId: string;
+    formName: string;
+    recordId: string;
+    recordTitle: string;
+  };
+  signatureShort: string;
 }
 
 export type HookEvent =
@@ -182,6 +313,10 @@ export interface RecordItem {
   originDevice: string;
   updatedAt: string;
   values: Record<string, string | number | boolean>;
+  /** Engine-managed provenance when created as a companion entry of a StatusTransition */
+  transitionOrigin?: TransitionEventRef;
+  /** Executed status transitions on this record (with optional forward `attachedRecordRef`) */
+  transitionHistory?: TransitionEvent[];
   auditTrail: AuditEvent[];
   pendingOps: PendingOp[];
 }
